@@ -30,7 +30,14 @@ endpoint through the development proxy.
 
 The Jira webhook endpoint is `POST /webhooks/jira`. Requests must include an
 `X-Webhook-Secret` header matching `JIRA_WEBHOOK_SECRET`. Missing or wrong secrets
-return 401, an unset env var returns 500, and accepted requests return 202.
+return 401, and an unset env var returns 500. The payload must include an issue
+key such as `PROJ-123` and a non-blank summary. The description is optional and,
+if supplied, must be a string or `null`. Invalid ticket data returns 422.
+
+The backend needs [Modal credentials](https://modal.com/docs/guide/developing-with-modal).
+After validation, it starts a CPU-only sandbox tagged with the issue key and
+returns 202. The sandbox expires after 10 minutes by default. It does not yet
+clone the repository or run an agent.
 
 ### Jira Automation "Send web request" setup
 
