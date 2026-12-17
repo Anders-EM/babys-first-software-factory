@@ -1,9 +1,11 @@
 import hmac
 import os
-from typing import Optional
+from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, StringConstraints
+
+from backend import environments
 
 router = APIRouter()
 
@@ -18,14 +20,14 @@ def health() -> dict[str, str]:
 class JiraIssueFields(BaseModel):
     model_config = ConfigDict(extra="allow")
 
-    summary: str
+    summary: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     description: Optional[str] = None
 
 
 class JiraIssue(BaseModel):
     model_config = ConfigDict(extra="allow")
 
-    key: str
+    key: Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]*-[1-9][0-9]*$")]
     fields: JiraIssueFields
 
 
@@ -53,14 +55,20 @@ def verify_secret(
         )
 
 
-@router.post(
-    "/webhooks/jira",
-    status_code=status.HTTP_202_ACCEPTED,
-    dependencies=[Depends(verify_secret)],
-)
-def receive_jira_webhook(payload: JiraWebhookPayload) -> dict:
-    issue = payload.issue
-    # TODO: trigger Modal sandbox provisioning for this issue (clone repo,
-    # create branch jira/<issue key>, run coding agent with summary/description).
+def validate_jira_webhook(
+    payload: JiraWebhookPayload,
+    _verified_secret: Annotated[None, Depends(verify_secret)],
+) -> JiraIssue:
+    return payload.issue
 
+
+def create_environment(issue: JiraIssue) -> None:
+    environments.create_environment(ticket_key=issue.key)
+
+
+@router.post("/webhooks/jira", status_code=status.HTTP_202_ACCEPTED)
+def handle_jira_webhook(
+    issue: Annotated[JiraIssue, Depends(validate_jira_webhook)],
+) -> dict[str, str]:
+    create_environment(issue)
     return {"status": "accepted", "issue_key": issue.key}
