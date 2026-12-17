@@ -10,6 +10,11 @@ router = APIRouter()
 SECRET_ENV_VAR = "JIRA_WEBHOOK_SECRET"
 
 
+@router.get("/api/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
 class JiraIssueFields(BaseModel):
     model_config = ConfigDict(extra="allow")
 

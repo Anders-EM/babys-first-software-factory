@@ -1,12 +1,15 @@
 import unittest
 
-from backend.main import app, health
+from fastapi.testclient import TestClient
+
+from backend.main import app
 
 
 class HealthEndpointTests(unittest.TestCase):
     def test_health_route_returns_ok(self) -> None:
-        self.assertEqual(health(), {"status": "ok"})
-        self.assertTrue(any(route.path == "/api/health" for route in app.routes))
+        response = TestClient(app).get("/api/health")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"status": "ok"})
 
 
 if __name__ == "__main__":
