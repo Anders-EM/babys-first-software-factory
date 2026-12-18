@@ -77,5 +77,11 @@ class JiraWebhookTests(unittest.TestCase):
         self.create_environment.assert_not_called()
 
 
+import pytest
+
+class AdditionalJiraWebhookTests(unittest.TestCase):
+    def test_simple_addition(self):
+        self.assertEqual(1 + 1, 2)
+
 if __name__ == "__main__":
     unittest.main()
