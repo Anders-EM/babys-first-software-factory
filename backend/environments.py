@@ -1,13 +1,32 @@
 """Create and tear down ephemeral Modal sandboxes for ticket work."""
 
+import json
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Optional, Union
 
 import modal
 
 APP_NAME = "software-factory"
 WORKDIR = "/workspace"
+REPO_DIR = f"{WORKDIR}/repo"
+# Kept outside the checkout so it never shows up in the agent's diff.
+TASK_FILE = f"{WORKDIR}/task.json"
+
+
+@dataclass(frozen=True)
+class TicketJob:
+    """Everything the sandbox needs to work on one ticket."""
+
+    issue_key: str
+    summary: str
+    description: Optional[str]
+    repo_url: str
+    base_branch: str
+
+    @property
+    def branch(self) -> str:
+        return f"jira/{self.issue_key}"
 
 
 @dataclass(frozen=True)
@@ -35,11 +54,14 @@ def build_image(config: EnvironmentConfig) -> modal.Image:
 
 
 def create_environment(
-    ticket_key: Optional[str] = None,
+    job: Optional[TicketJob] = None,
     config: Optional[EnvironmentConfig] = None,
     setup_commands: Sequence[Sequence[str]] = (),
 ) -> modal.Sandbox:
-    """Start a CPU-only sandbox and run optional setup commands in it.
+    """Start a CPU-only sandbox, check out the job's branch, and run setup commands.
+
+    With a job, the repo is cloned to REPO_DIR at its base branch, a local
+    jira/<ISSUE-KEY> branch is created, and the ticket is written to TASK_FILE.
 
     Each setup command is an argv list, e.g. ["git", "clone", url, "."].
     If any command fails, the sandbox is terminated and SetupError is raised.
@@ -54,12 +76,14 @@ def create_environment(
         timeout=config.timeout,
         workdir=WORKDIR,
         env=config.env or None,
-        tags={"ticket": ticket_key} if ticket_key else None,
+        tags={"ticket": job.issue_key} if job else None,
     )
 
     try:
-        # TODO: clone the target repo, create branch jira/<ticket_key>,
-        # and run the coding agent with the ticket summary/description.
+        if job:
+            checkout_branch(sandbox, job)
+            write_file(sandbox, TASK_FILE, json.dumps(asdict(job), indent=2))
+        # TODO: run the coding agent in REPO_DIR using TASK_FILE.
         for command in setup_commands:
             run_command(sandbox, command)
     except BaseException:
@@ -67,6 +91,27 @@ def create_environment(
         raise
 
     return sandbox
+
+
+def checkout_branch(sandbox: modal.Sandbox, job: TicketJob) -> None:
+    """Clone the base branch and create the ticket's working branch locally."""
+    run_command(
+        sandbox,
+        ["git", "clone", "--depth", "1", "--branch", job.base_branch, job.repo_url, REPO_DIR],
+    )
+    run_command(sandbox, ["git", "-C", REPO_DIR, "checkout", "-b", job.branch])
+
+
+def write_file(sandbox: modal.Sandbox, path: str, content: str) -> None:
+    """Write content via stdin so untrusted text never becomes a command argument."""
+    process = sandbox.exec("tee", path)
+    process.stdin.write(content.encode())
+    process.stdin.write_eof()
+    process.stdin.drain()
+    process.stdout.read()
+    returncode = process.wait()
+    if returncode != 0:
+        raise SetupError(f"writing {path} exited {returncode}: {process.stderr.read()}")
 
 
 def run_command(sandbox: modal.Sandbox, command: Sequence[str]) -> str:

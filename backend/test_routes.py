@@ -4,7 +4,7 @@ from unittest import mock
 
 from fastapi.testclient import TestClient
 
-from backend import environments
+from backend import environments, routes
 from backend.main import app
 
 SECRET = "test-secret"
@@ -34,7 +34,15 @@ class JiraWebhookTests(unittest.TestCase):
         response = self.post(headers={"X-Webhook-Secret": SECRET})
         self.assertEqual(response.status_code, 202)
         self.assertEqual(response.json()["issue_key"], "PROJ-123")
-        self.create_environment.assert_called_once_with(ticket_key="PROJ-123")
+        self.create_environment.assert_called_once_with(
+            environments.TicketJob(
+                issue_key="PROJ-123",
+                summary="Add login",
+                description="Details",
+                repo_url=routes.TARGET_REPO_URL,
+                base_branch=routes.TARGET_BASE_BRANCH,
+            )
+        )
 
     def test_missing_or_wrong_secret_rejected(self) -> None:
         for headers in ({}, {"X-Webhook-Secret": "wrong"}):

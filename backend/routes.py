@@ -10,6 +10,10 @@ from backend import environments
 router = APIRouter()
 
 SECRET_ENV_VAR = "JIRA_WEBHOOK_SECRET"
+TARGET_REPO_URL = os.environ.get(
+    "TARGET_REPO_URL", "https://github.com/Anders-EM/babys-first-software-factory.git"
+)
+TARGET_BASE_BRANCH = os.environ.get("TARGET_BASE_BRANCH", "main")
 
 
 @router.get("/api/health")
@@ -63,7 +67,15 @@ def validate_jira_webhook(
 
 
 def create_environment(issue: JiraIssue) -> None:
-    environments.create_environment(ticket_key=issue.key)
+    # Repo and base branch come from backend config, never from ticket text.
+    job = environments.TicketJob(
+        issue_key=issue.key,
+        summary=issue.fields.summary,
+        description=issue.fields.description,
+        repo_url=TARGET_REPO_URL,
+        base_branch=TARGET_BASE_BRANCH,
+    )
+    environments.create_environment(job)
 
 
 @router.post("/webhooks/jira", status_code=status.HTTP_202_ACCEPTED)
