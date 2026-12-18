@@ -29,6 +29,7 @@ Build a basic software factory that turns Jira tickets into pull requests automa
 
 - [x] Plan
 - [x] Webhook endpoint with shared-secret authentication and initial Jira payload validation
+- [ ] Capture a real Jira request body and confirm it includes the description
 - [x] Modal sandbox create/terminate scaffolding, including CPU/memory limits and timeout
 - [x] Configure `JIRA_WEBHOOK_SECRET` for local FastAPI and Jira Automation
 - [x] Verify a real Jira transition through a temporary HTTPS tunnel: minimal
@@ -42,17 +43,42 @@ Build a basic software factory that turns Jira tickets into pull requests automa
 - [ ] Map Jira projects to allowed target repositories and branches
 - [ ] Add persistent job status and idempotency so Jira retries do not launch duplicate work
 - [ ] Move sandbox provisioning to an asynchronous worker and return promptly from the webhook
+  (interim: an in-process FastAPI background task; jobs are lost if the server restarts)
 - [ ] Configure Modal credentials/secrets for the deployed backend and sandbox
 - [ ] Add repository access using least-privilege GitHub App credentials
-- [ ] Select and configure the coding agent and its model-provider API key
-- [ ] Run the agent on the checked-out branch, execute tests, and capture the result
-- [ ] Push the completed branch and have the backend create a PR linked to the Jira ticket
+- [x] Select and configure the coding agent and its model-provider API key
+  (Aider 0.86.2 with OpenAI `gpt-4.1-mini`, key in the `openai-secret` Modal Secret)
+- [x] Run the agent on the checked-out branch and capture the resulting diff
+- [ ] Run the repo's tests after the agent and fail the job if they fail
+- [x] Push the completed branch and have the backend create a PR linked to the Jira ticket
+  (backend commits via the GitHub API, creates `jira/<KEY>`, and opens the PR;
+  verified end to end: Jira task KAN-5 opened PR #4)
 - [ ] Report job progress, failures, and the PR link back to Jira
 - [ ] Add safeguards for untrusted ticket content, sandbox network access, concurrency, runtime, and model spend
 
+## Known issues
+
+- The first live runs (Task KAN-5 and a Story) sent only the issue key and
+  summary, because the Jira Automation body omitted `description`. The agent got
+  no real instructions: PR #4 contains an unrelated test. Add `description` to
+  the automation body (see README) and re-test before concluding that Stories
+  and Tasks behave differently.
+- An empty Jira description may render as invalid JSON in the automation body;
+  untested.
+- KAN-6 (with description) made no change because the model asked for
+  confirmation, which ends Aider's single turn. Fixed by telling it in the
+  prompt to never ask and make the edits directly.
+- The agent has no clock, so timestamps it writes are made up. Pass the current
+  time in the prompt if tickets need real ones.
+- KAN-7 (PR #5) received the description as Jira wiki markup: code-formatted
+  text arrived as `{{proof.md}}`, and the model wrote runtime code into the
+  webhook handler instead of creating the file. Use
+  `{{issue.description.text.asJsonString}}` in the automation body to send plain
+  text (verified: the next ticket's PR followed the work item).
+
 ## Open questions
 
-- Which coding agent and model provider should run the ticket work?
+- Should the agent stay on OpenAI, or move to another provider or a model hosted on Modal?
 - Which Jira projects may target which repositories and base branches?
 - Should failed jobs retry automatically, and what should the retry limit be?
 - Where should job state be stored?

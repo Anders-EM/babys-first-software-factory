@@ -4,7 +4,7 @@ from unittest import mock
 
 from fastapi.testclient import TestClient
 
-from backend import environments, routes
+from backend import environments, github_client, routes
 from backend.main import app
 
 SECRET = "test-secret"
@@ -19,12 +19,17 @@ PAYLOAD = {
 
 class JiraWebhookTests(unittest.TestCase):
     def setUp(self) -> None:
-        patcher = mock.patch.dict(os.environ, {"JIRA_WEBHOOK_SECRET": SECRET})
+        patcher = mock.patch.dict(
+            os.environ, {"JIRA_WEBHOOK_SECRET": SECRET, "GITHUB_TOKEN": "gh-token"}
+        )
         patcher.start()
         self.addCleanup(patcher.stop)
-        provisioner = mock.patch.object(environments, "create_environment")
-        self.create_environment = provisioner.start()
+        provisioner = mock.patch.object(environments, "run_ticket")
+        self.run_ticket = provisioner.start()
         self.addCleanup(provisioner.stop)
+        pr_patcher = mock.patch.object(github_client, "open_ticket_pr")
+        self.open_ticket_pr = pr_patcher.start()
+        self.addCleanup(pr_patcher.stop)
         self.client = TestClient(app)
 
     def post(self, json=PAYLOAD, headers=None):
@@ -34,21 +39,36 @@ class JiraWebhookTests(unittest.TestCase):
         response = self.post(headers={"X-Webhook-Secret": SECRET})
         self.assertEqual(response.status_code, 202)
         self.assertEqual(response.json()["issue_key"], "PROJ-123")
-        self.create_environment.assert_called_once_with(
-            environments.TicketJob(
-                issue_key="PROJ-123",
-                summary="Add login",
-                description="Details",
-                repo_url=routes.TARGET_REPO_URL,
-                base_branch=routes.TARGET_BASE_BRANCH,
-            )
+        job = environments.TicketJob(
+            issue_key="PROJ-123",
+            summary="Add login",
+            description="Details",
+            repo_url=routes.TARGET_REPO_URL,
+            base_branch=routes.TARGET_BASE_BRANCH,
         )
+        self.run_ticket.assert_called_once_with(job)
+        self.open_ticket_pr.assert_called_once_with(job, self.run_ticket.return_value, "gh-token")
+
+    def test_missing_github_token_skips_agent_run(self) -> None:
+        del os.environ["GITHUB_TOKEN"]
+        with self.assertLogs("backend.routes", "ERROR"):
+            response = self.post(headers={"X-Webhook-Secret": SECRET})
+        self.assertEqual(response.status_code, 202)
+        self.run_ticket.assert_not_called()
+
+    def test_agent_failure_is_logged_and_no_pr_is_opened(self) -> None:
+        self.run_ticket.side_effect = environments.SetupError("boom")
+        with self.assertLogs("backend.routes", "ERROR") as logs:
+            response = self.post(headers={"X-Webhook-Secret": SECRET})
+        self.assertEqual(response.status_code, 202)
+        self.assertIn("boom", "\n".join(logs.output))
+        self.open_ticket_pr.assert_not_called()
 
     def test_missing_or_wrong_secret_rejected(self) -> None:
         for headers in ({}, {"X-Webhook-Secret": "wrong"}):
             with self.subTest(headers=headers):
                 self.assertEqual(self.post(headers=headers).status_code, 401)
-        self.create_environment.assert_not_called()
+        self.run_ticket.assert_not_called()
 
     def test_unset_secret_env_returns_500(self) -> None:
         del os.environ["JIRA_WEBHOOK_SECRET"]
@@ -60,7 +80,7 @@ class JiraWebhookTests(unittest.TestCase):
             json={"issue": {"fields": {}}}, headers={"X-Webhook-Secret": SECRET}
         )
         self.assertEqual(response.status_code, 422)
-        self.create_environment.assert_not_called()
+        self.run_ticket.assert_not_called()
 
     def test_invalid_ticket_content_is_rejected_without_provisioning(self) -> None:
         for key, summary in (("../PROJ-123", "Add login"), ("PROJ-123", " \t ")):
@@ -70,11 +90,11 @@ class JiraWebhookTests(unittest.TestCase):
                     headers={"X-Webhook-Secret": SECRET},
                 )
                 self.assertEqual(response.status_code, 422)
-        self.create_environment.assert_not_called()
+        self.run_ticket.assert_not_called()
 
     def test_invalid_payload_without_secret_is_unauthorized(self) -> None:
         self.assertEqual(self.post(json={}).status_code, 401)
-        self.create_environment.assert_not_called()
+        self.run_ticket.assert_not_called()
 
 
 if __name__ == "__main__":
