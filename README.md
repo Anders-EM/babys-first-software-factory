@@ -35,9 +35,11 @@ key such as `PROJ-123` and a non-blank summary. The description is optional and,
 if supplied, must be a string or `null`. Invalid ticket data returns 422.
 
 The backend needs [Modal credentials](https://modal.com/docs/guide/developing-with-modal).
-After validation, it starts a CPU-only sandbox tagged with the issue key and
-returns 202. The sandbox expires after 10 minutes by default. It does not yet
-clone the repository or run an agent.
+After validation, it starts a CPU-only sandbox tagged with the issue key, clones
+`TARGET_REPO_URL` (default: this repo) at `TARGET_BASE_BRANCH` (default: `main`)
+into `/workspace/repo`, creates a local `jira/<ISSUE-KEY>` branch, and writes the
+ticket to `/workspace/task.json`. It then returns 202. The sandbox expires after
+10 minutes by default. It does not yet run an agent, push, or open a PR.
 
 ### Jira Automation "Send web request" setup
 
