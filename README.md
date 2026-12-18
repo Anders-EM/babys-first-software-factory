@@ -12,8 +12,15 @@ Start the backend from the repository root:
 python -m venv .venv
 source .venv/bin/activate
 pip install -r backend/requirements.txt
-export JIRA_WEBHOOK_SECRET=change-me
 uvicorn backend.main:app --reload
+```
+
+The backend loads local secrets from `.env/.env.example` (gitignored) at startup.
+Variables already set in your shell take precedence. It needs:
+
+```sh
+JIRA_WEBHOOK_SECRET=<shared secret also set in the Jira Automation rule>
+GITHUB_TOKEN=<fine-grained token: Contents and Pull requests read/write on the target repo>
 ```
 
 In another terminal, start the frontend:
@@ -35,21 +42,49 @@ key such as `PROJ-123` and a non-blank summary. The description is optional and,
 if supplied, must be a string or `null`. Invalid ticket data returns 422.
 
 The backend needs [Modal credentials](https://modal.com/docs/guide/developing-with-modal).
-After validation, it starts a CPU-only sandbox tagged with the issue key, clones
-`TARGET_REPO_URL` (default: this repo) at `TARGET_BASE_BRANCH` (default: `main`)
-into `/workspace/repo`, creates a local `jira/<ISSUE-KEY>` branch, and writes the
-ticket to `/workspace/task.json`. It then returns 202. The sandbox expires after
-10 minutes by default. It does not yet run an agent, push, or open a PR.
+After validation, the webhook returns 202 right away and runs the job in a
+background task in the same server process. The job starts a CPU-only sandbox
+tagged with the issue key, clones `TARGET_REPO_URL` (default: this repo) at
+`TARGET_BASE_BRANCH` (default: `main`) into `/workspace/repo`, creates a local
+`jira/<ISSUE-KEY>` branch, and writes the ticket to `/workspace/task.json`. It then
+runs [Aider](https://aider.chat) once with the ticket as its instructions, checks
+and reads the changed files, and terminates the sandbox. The backend then uses
+`GITHUB_TOKEN` to commit those files on top of the cloned commit, create the
+`jira/<ISSUE-KEY>` branch (never overwriting an existing one), and open a PR into
+the base branch. If the agent changed nothing, no PR is opened. Because Jira has
+already received its 202, the PR link or any failure appears in the server log.
+
+Aider uses the `openai-secret` Modal Secret, which must contain `OPENAI_API_KEY`:
+
+```sh
+modal secret create openai-secret OPENAI_API_KEY=<your key>
+```
+
+The model defaults to `gpt-4.1-mini`; set `AIDER_MODEL` to change it.
 
 ### Jira Automation "Send web request" setup
 
 - Method: `POST`, URL: `https://<your-host>/webhooks/jira`
 - Header: `X-Webhook-Secret: <your secret>`
-- Web request body (custom data):
+- Web request body (custom data). Don't put quotes around the smart values;
+  `asJsonString` adds them and escapes quotes and line breaks in the ticket text:
 
 ```json
-{"issue": {"key": "{{issue.key}}", "fields": {"summary": "{{issue.summary}}", "description": "{{issue.description}}"}}}
+{
+  "issue": {
+    "key": {{issue.key.asJsonString}},
+    "fields": {
+      "summary": {{issue.summary.asJsonString}},
+      "description": {{issue.description.text.asJsonString}}
+    }
+  }
+}
 ```
+
+The agent only sees what this body sends. Without `description`, it gets just the
+summary and will guess at the work. `.text` strips Jira's wiki markup; otherwise
+code formatting arrives as `{{like this}}`, which the model can mistake for a
+template placeholder.
 
 ## Test and build
 

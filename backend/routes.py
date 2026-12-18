@@ -1,11 +1,14 @@
 import hmac
+import logging
 import os
 from typing import Annotated, Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, status
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
-from backend import environments
+from backend import environments, github_client
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -66,7 +69,7 @@ def validate_jira_webhook(
     return payload.issue
 
 
-def create_environment(issue: JiraIssue) -> None:
+def create_environment(issue: JiraIssue, background_tasks: BackgroundTasks) -> None:
     # Repo and base branch come from backend config, never from ticket text.
     job = environments.TicketJob(
         issue_key=issue.key,
@@ -75,12 +78,27 @@ def create_environment(issue: JiraIssue) -> None:
         repo_url=TARGET_REPO_URL,
         base_branch=TARGET_BASE_BRANCH,
     )
-    environments.create_environment(job)
+    # The agent takes minutes, so run it after the response is sent to Jira.
+    background_tasks.add_task(process_ticket, job)
+
+
+def process_ticket(job: environments.TicketJob) -> None:
+    """Run the agent for a ticket and open a PR. Runs after Jira gets its 202."""
+    token = os.environ.get("GITHUB_TOKEN")
+    if not token:
+        logger.error("%s: GITHUB_TOKEN is not set; skipping the agent run", job.issue_key)
+        return
+    try:
+        result = environments.run_ticket(job)
+        github_client.open_ticket_pr(job, result, token)
+    except Exception:
+        logger.exception("%s: ticket processing failed", job.issue_key)
 
 
 @router.post("/webhooks/jira", status_code=status.HTTP_202_ACCEPTED)
 def handle_jira_webhook(
     issue: Annotated[JiraIssue, Depends(validate_jira_webhook)],
+    background_tasks: BackgroundTasks,
 ) -> dict[str, str]:
-    create_environment(issue)
+    create_environment(issue, background_tasks)
     return {"status": "accepted", "issue_key": issue.key}

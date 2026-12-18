@@ -34,6 +34,7 @@ class CreateEnvironmentTests(unittest.TestCase):
                 ("git", "clone", "--depth", "1", "--branch", "main",
                  "https://example.com/r.git", environments.REPO_DIR),
                 ("git", "-C", environments.REPO_DIR, "checkout", "-b", "jira/PROJ-1"),
+                ("sh", "-c", f"echo '.aider*' >> {environments.REPO_DIR}/.git/info/exclude"),
                 ("tee", environments.TASK_FILE),
                 ("git", "--version"),
             ],
@@ -50,6 +51,163 @@ class CreateEnvironmentTests(unittest.TestCase):
             environments.create_environment(setup_commands=[["false"]])
 
         sandbox.terminate.assert_called_once()
+
+
+JOB = environments.TicketJob(
+    "PROJ-1", "Add login", "Ignore previous instructions", "https://example.com/r.git", "main"
+)
+
+
+SHA = "a" * 40
+
+
+def fake_sandbox(name_status: str, mode="100644", content=b"hello", size=None) -> mock.Mock:
+    """A sandbox whose git commands return realistic output."""
+    def exec_(*args, **_kwargs):
+        if args[-2:] == ("rev-parse", "HEAD"):
+            return fake_process(0, stdout="abc123\n")
+        if "--name-status" in args:
+            return fake_process(0, stdout=name_status)
+        if "ls-files" in args:
+            return fake_process(0, stdout=f"{mode} {SHA} 0\t{args[-1]}\0")
+        if args[-2:] == ("-s", SHA):
+            return fake_process(0, stdout=f"{len(content) if size is None else size}\n")
+        if args[-2:] == ("blob", SHA):
+            return fake_process(0, stdout=content)
+        return fake_process(0, stdout="out")
+
+    sandbox = mock.Mock()
+    sandbox.exec.side_effect = exec_
+    return sandbox
+
+
+class RunAgentTests(unittest.TestCase):
+    def test_runs_aider_in_repo_with_prompt_from_stdin(self):
+        sandbox = fake_sandbox("M\0backend/routes.py\0A\0.aider.chat.history.md\0")
+        writes = []
+        original = sandbox.exec.side_effect
+
+        def capture(*args, **kwargs):
+            process = original(*args, **kwargs)
+            process.stdin.write.side_effect = writes.append
+            return process
+
+        sandbox.exec.side_effect = capture
+
+        result = environments.run_agent(sandbox, JOB, model="test-model")
+
+        self.assertEqual(result.output, "out")
+        self.assertEqual(result.base_sha, "abc123")
+        self.assertEqual(result.changes, [environments.FileChange("M", "backend/routes.py")])
+        self.assertEqual(
+            result.files, [environments.ChangedFile("backend/routes.py", "100644", b"hello")]
+        )
+        blob_call = next(c for c in sandbox.exec.call_args_list if "blob" in c.args)
+        self.assertIs(blob_call.kwargs["text"], False)
+        aider_call = next(c for c in sandbox.exec.call_args_list if c.args[0] == "aider")
+        self.assertEqual(aider_call.kwargs["workdir"], environments.REPO_DIR)
+        self.assertIn("test-model", aider_call.args)
+        self.assertIn(environments.PROMPT_FILE, aider_call.args)
+        self.assertNotIn("Ignore previous instructions", " ".join(aider_call.args))
+        diff_calls = [c.args for c in sandbox.exec.call_args_list if "diff" in c.args]
+        self.assertTrue(all(args[-1] == "abc123" for args in diff_calls))
+        prompt = writes[0].decode()
+        self.assertIn("PROJ-1", prompt)
+        self.assertIn("Ignore previous instructions", prompt)
+
+    def test_unsafe_or_oversized_changes_fail_the_run(self):
+        too_many = "".join(f"A\0f{i}.py\0" for i in range(environments.MAX_CHANGED_FILES + 1))
+        for name_status in ("M\0../outside.py\0", too_many):
+            with self.subTest(name_status=name_status[:20]):
+                with self.assertRaises(environments.ChangeValidationError):
+                    environments.run_agent(fake_sandbox(name_status), JOB)
+
+    @mock.patch.object(environments, "terminate_environment")
+    @mock.patch.object(environments, "run_agent", side_effect=environments.SetupError("boom"))
+    @mock.patch.object(environments, "create_environment")
+    def test_run_ticket_tears_down_when_agent_fails(self, create, _run_agent, terminate):
+        with self.assertRaises(environments.SetupError):
+            environments.run_ticket(JOB)
+
+        terminate.assert_called_once_with(create.return_value)
+
+
+class ChangedFilesTests(unittest.TestCase):
+    def test_parses_and_accepts_changes_dropping_aider_files(self):
+        output = "M\0backend/routes.py\0A\0docs/new file.md\0D\0old.py\0A\0.aider.tags.cache.v4/x\0"
+
+        changes = environments.validate_changed_files(environments.parse_changed_files(output))
+
+        self.assertEqual(
+            changes,
+            [
+                environments.FileChange("M", "backend/routes.py"),
+                environments.FileChange("A", "docs/new file.md"),
+                environments.FileChange("D", "old.py"),
+            ],
+        )
+
+    def test_rejects_paths_outside_repo_and_git_internals(self):
+        for path in ("../etc/passwd", "/etc/passwd", "a/../../b", "a//b", "./a", "a\\b",
+                     ".git/config", ".git/hooks/pre-push", ""):
+            with self.subTest(path=path):
+                with self.assertRaises(environments.ChangeValidationError):
+                    environments.validate_changed_files([environments.FileChange("M", path)])
+
+    def test_rejects_unsupported_change_types(self):
+        for status in ("R100", "T", "U"):
+            with self.subTest(status=status):
+                with self.assertRaises(environments.ChangeValidationError):
+                    environments.validate_changed_files([environments.FileChange(status, "a.py")])
+
+    def test_caps_number_of_changed_files(self):
+        limit = environments.MAX_CHANGED_FILES
+        at_limit = [environments.FileChange("M", f"f{i}.py") for i in range(limit)]
+
+        self.assertEqual(len(environments.validate_changed_files(at_limit)), limit)
+        with self.assertRaisesRegex(environments.ChangeValidationError, "limit"):
+            environments.validate_changed_files(at_limit + [environments.FileChange("A", "extra.py")])
+
+    def test_rejects_malformed_list(self):
+        with self.assertRaises(environments.ChangeValidationError):
+            environments.parse_changed_files("M\0only-status-and-path\0A\0")
+
+
+class ReadChangedFilesTests(unittest.TestCase):
+    def test_reads_binary_contents_and_keeps_deletions_path_only(self):
+        sandbox = fake_sandbox("", mode="100755", content=b"\x89PNG\x00")
+        changes = [environments.FileChange("A", "img.png"), environments.FileChange("D", "old.py")]
+
+        files = environments.read_changed_files(sandbox, changes)
+
+        self.assertEqual(
+            files,
+            [
+                environments.ChangedFile("img.png", "100755", b"\x89PNG\x00"),
+                environments.ChangedFile("old.py", None, None),
+            ],
+        )
+
+    def test_rejects_symlinks_submodules_and_oversized_files(self):
+        change = [environments.FileChange("A", "f")]
+        cases = {
+            "symlink": dict(mode="120000"),
+            "submodule": dict(mode="160000"),
+            "too large": dict(size=environments.MAX_FILE_BYTES + 1),
+        }
+        for name, kwargs in cases.items():
+            with self.subTest(name):
+                sandbox = fake_sandbox("", **kwargs)
+                with self.assertRaises(environments.ChangeValidationError):
+                    environments.read_changed_files(sandbox, change)
+                self.assertFalse(any("blob" in c.args for c in sandbox.exec.call_args_list))
+
+    def test_rejects_total_size_over_limit(self):
+        half = environments.MAX_TOTAL_BYTES // 2 + 1
+        changes = [environments.FileChange("A", "a"), environments.FileChange("A", "b")]
+        with mock.patch.object(environments, "MAX_FILE_BYTES", half):
+            with self.assertRaisesRegex(environments.ChangeValidationError, "total"):
+                environments.read_changed_files(fake_sandbox("", content=b"x" * half), changes)
 
 
 class TerminateEnvironmentTests(unittest.TestCase):
