@@ -4,6 +4,19 @@ Repo to practice building a software factory with ephemeral agents. It contains
 a TypeScript frontend and a Python (FastAPI) backend that receives Jira webhooks.
 See [plan.md](plan.md) for the overall design.
 
+## System flow
+
+```mermaid
+flowchart LR
+    Jira[Jira ticket] -->|Webhook| Backend
+    Backend --> Agent[Agent sandbox]
+    Agent <-->|Model requests| Model[OpenAI API]
+    Agent --> Tests[Isolated test sandbox]
+    Tests -->|Failures: fix and retry| Agent
+    Tests -->|Pass| Backend
+    Backend -->|Create| PR[GitHub pull request]
+```
+
 ## Run locally
 
 Start the backend from the repository root:
@@ -47,12 +60,27 @@ background task in the same server process. The job starts a CPU-only sandbox
 tagged with the issue key, clones `TARGET_REPO_URL` (default: this repo) at
 `TARGET_BASE_BRANCH` (default: `main`) into `/workspace/repo`, creates a local
 `jira/<ISSUE-KEY>` branch, and writes the ticket to `/workspace/task.json`. It then
-runs [Aider](https://aider.chat) once with the ticket as its instructions, checks
-and reads the changed files, and terminates the sandbox. The backend then uses
-`GITHUB_TOKEN` to commit those files on top of the cloned commit, create the
-`jira/<ISSUE-KEY>` branch (never overwriting an existing one), and open a PR into
-the base branch. If the agent changed nothing, no PR is opened. Because Jira has
-already received its 202, the PR link or any failure appears in the server log.
+runs [Aider](https://aider.chat) with the ticket as its instructions and checks and
+reads the changed files. Every tracked text file is opened in Aider so the model
+sees the whole repo, skipping lockfiles, binaries, and files over 100 KB. If that
+totals more than 250 KB, Aider gets only its repo map, a summary of the code.
+
+Next, the backend tests those changes in a separate sandbox with no secrets and
+no network. That sandbox's image has the repo at the cloned commit and its
+`backend/requirements.txt` dependencies preinstalled, so a ticket that adds a
+dependency will fail its tests. The backend writes the changed files into it and
+runs `python -m unittest discover -s backend`. If the tests fail, it sends the
+end of the test output back to Aider, which keeps its earlier context, and tests
+again. Aider gets up to 3 fix attempts. If the tests still fail, or the agent
+reverts all its changes, the job fails and no PR is opened. Both sandboxes are
+always terminated.
+
+When the tests pass, the backend uses `GITHUB_TOKEN` to commit the files on top
+of the cloned commit, create the `jira/<ISSUE-KEY>` branch (never overwriting an
+existing one), and open a PR into the base branch. The PR description says how
+many attempts it took, and warns if the agent modified or deleted existing tests.
+If the agent changed nothing, no PR is opened. Because Jira has already received
+its 202, the PR link or any failure appears in the server log.
 
 Aider uses the `openai-secret` Modal Secret, which must contain `OPENAI_API_KEY`:
 

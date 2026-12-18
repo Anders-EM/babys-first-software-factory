@@ -109,6 +109,8 @@ class RunAgentTests(unittest.TestCase):
         self.assertIn("test-model", aider_call.args)
         self.assertIn(environments.PROMPT_FILE, aider_call.args)
         self.assertNotIn("Ignore previous instructions", " ".join(aider_call.args))
+        self.assertIn("--no-suggest-shell-commands", aider_call.args)
+        self.assertNotIn("--restore-chat-history", aider_call.args)
         diff_calls = [c.args for c in sandbox.exec.call_args_list if "diff" in c.args]
         self.assertTrue(all(args[-1] == "abc123" for args in diff_calls))
         prompt = writes[0].decode()
@@ -208,6 +210,152 @@ class ReadChangedFilesTests(unittest.TestCase):
         with mock.patch.object(environments, "MAX_FILE_BYTES", half):
             with self.assertRaisesRegex(environments.ChangeValidationError, "total"):
                 environments.read_changed_files(fake_sandbox("", content=b"x" * half), changes)
+
+
+BASE = "b" * 40
+
+
+def agent_result(changes=(("M", "backend/routes.py"),)):
+    changes = [environments.FileChange(status, path) for status, path in changes]
+    return environments.AgentResult(
+        base_sha=BASE,
+        changes=changes,
+        files=[
+            environments.ChangedFile(c.path, None, None)
+            if c.status == "D"
+            else environments.ChangedFile(c.path, "100644", b"x")
+            for c in changes
+        ],
+        diff_stat="stat",
+        diff="diff",
+        output="reply",
+    )
+
+
+@mock.patch.object(
+    environments, "list_context_files", return_value=["README.md", "backend/routes.py"]
+)
+@mock.patch.object(environments, "terminate_environment")
+@mock.patch.object(environments, "create_environment")
+class TestFixLoopTests(unittest.TestCase):
+    def test_failing_tests_are_sent_back_to_the_agent_until_they_pass(self, create, terminate, _context):
+        runs = [environments.TestRun(False, "AssertionError: boom"), environments.TestRun(True, "OK")]
+        with mock.patch.object(environments, "run_agent", return_value=agent_result()) as run_agent, \
+                mock.patch.object(environments, "run_tests", side_effect=runs):
+            result = environments.run_ticket(JOB)
+
+        self.assertTrue(result.tests_passed)
+        self.assertEqual(result.attempts, 2)
+        fix_call = run_agent.call_args_list[1]
+        self.assertIn("AssertionError: boom", fix_call.kwargs["message"])
+        self.assertEqual(fix_call.kwargs["base_sha"], BASE)
+        self.assertEqual(run_agent.call_args_list[0].kwargs["files"], ["README.md", "backend/routes.py"])
+        self.assertEqual(fix_call.kwargs["files"], ["README.md", "backend/routes.py"])
+        terminate.assert_called_once_with(create.return_value)
+
+    def test_gives_up_after_three_fixes(self, create, terminate, _context):
+        with mock.patch.object(environments, "run_agent", return_value=agent_result()) as run_agent, \
+                mock.patch.object(
+                    environments, "run_tests", return_value=environments.TestRun(False, "FAILED")
+                ) as run_tests:
+            with self.assertRaises(environments.TestsFailedError):
+                environments.run_ticket(JOB)
+
+        self.assertEqual(run_agent.call_count, 1 + environments.MAX_FIX_ATTEMPTS)
+        self.assertEqual(run_tests.call_count, 1 + environments.MAX_FIX_ATTEMPTS)
+        terminate.assert_called_once_with(create.return_value)
+
+    def test_reverting_everything_during_a_fix_counts_as_failure(self, create, terminate, _context):
+        with mock.patch.object(
+            environments, "run_agent", side_effect=[agent_result(), agent_result(changes=())]
+        ), mock.patch.object(
+            environments, "run_tests", return_value=environments.TestRun(False, "FAILED")
+        ):
+            with self.assertRaisesRegex(environments.TestsFailedError, "reverted"):
+                environments.run_ticket(JOB)
+
+        terminate.assert_called_once_with(create.return_value)
+
+    def test_no_changes_skips_tests(self, create, terminate, _context):
+        with mock.patch.object(environments, "run_agent", return_value=agent_result(changes=())), \
+                mock.patch.object(environments, "run_tests") as run_tests:
+            result = environments.run_ticket(JOB)
+
+        self.assertIsNone(result.tests_passed)
+        run_tests.assert_not_called()
+
+
+def ls_tree(*entries):
+    return "".join(f"{mode} {kind} {'c' * 40} {size:>7}\t{path}\0" for mode, kind, size, path in entries)
+
+
+class ContextFilesTests(unittest.TestCase):
+    def test_sends_text_files_and_skips_lockfiles_binaries_links_and_large_files(self):
+        sandbox = mock.Mock()
+        sandbox.exec.return_value = fake_process(0, stdout=ls_tree(
+            ("100644", "blob", 120, "README.md"),
+            ("100755", "blob", 300, "scripts/run me.sh"),
+            ("100644", "blob", 900, "frontend/package-lock.json"),
+            ("100644", "blob", 50, "logo.PNG"),
+            ("120000", "blob", 10, "link"),
+            ("160000", "commit", 0, "vendor/sub"),
+            ("100644", "blob", environments.MAX_CONTEXT_FILE_BYTES + 1, "data.json"),
+        ))
+
+        self.assertEqual(environments.list_context_files(sandbox), ["README.md", "scripts/run me.sh"])
+
+    def test_large_repos_fall_back_to_the_repo_map(self):
+        size = environments.MAX_CONTEXT_FILE_BYTES
+        count = environments.MAX_CONTEXT_TOTAL_BYTES // size + 1
+        sandbox = mock.Mock()
+        sandbox.exec.return_value = fake_process(
+            0, stdout=ls_tree(*[("100644", "blob", size, f"f{i}.py") for i in range(count)])
+        )
+
+        self.assertEqual(environments.list_context_files(sandbox), [])
+
+    def test_fix_rounds_keep_context_add_new_files_and_drop_deleted_ones(self):
+        changes = [
+            environments.FileChange("A", "new.py"),
+            environments.FileChange("D", "old.py"),
+            environments.FileChange("M", "app.py"),
+        ]
+
+        files = environments.fix_round_files(["app.py", "old.py", "README.md"], changes)
+
+        self.assertEqual(files, ["app.py", "README.md", "new.py"])
+
+
+class RunTestsTests(unittest.TestCase):
+    @mock.patch.object(environments, "terminate_environment")
+    @mock.patch.object(environments, "build_test_image")
+    @mock.patch.object(environments.modal.App, "lookup")
+    @mock.patch.object(environments.modal.Sandbox, "create")
+    def test_runs_in_offline_sandbox_without_secrets(self, create, _lookup, _image, terminate):
+        sandbox = create.return_value
+        long_output = "x" * (environments.MAX_TEST_OUTPUT_CHARS + 10) + "FAILED"
+        sandbox.exec.side_effect = lambda *args, **kwargs: (
+            fake_process(1, stdout=long_output) if args[-1] == "backend" else fake_process(0)
+        )
+        result = agent_result(changes=(("M", "a/b.py"), ("D", "old.py")))
+
+        run = environments.run_tests(JOB, result)
+
+        kwargs = create.call_args.kwargs
+        self.assertTrue(kwargs["block_network"])
+        self.assertNotIn("secrets", kwargs)
+        self.assertNotIn("env", kwargs)
+        commands = [c.args for c in sandbox.exec.call_args_list]
+        self.assertIn(("rm", "-f", "--", f"{environments.REPO_DIR}/old.py"), commands)
+        self.assertIn(("sh", "-c", 'cat > "$1"', "sh", f"{environments.REPO_DIR}/a/b.py"), commands)
+        self.assertFalse(run.passed)
+        self.assertTrue(run.output.endswith("FAILED"))
+        self.assertLessEqual(len(run.output), environments.MAX_TEST_OUTPUT_CHARS + 10)
+        terminate.assert_called_once_with(sandbox)
+
+    def test_rejects_malformed_base_commit(self):
+        with self.assertRaises(environments.ChangeValidationError):
+            environments.build_test_image(JOB, "main; rm -rf /")
 
 
 class TerminateEnvironmentTests(unittest.TestCase):

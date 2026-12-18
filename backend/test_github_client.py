@@ -1,11 +1,12 @@
 import base64
+import dataclasses
 import json
 import unittest
 
 import httpx
 
 from backend import github_client
-from backend.environments import AgentResult, ChangedFile, TicketJob
+from backend.environments import AgentResult, ChangedFile, FileChange, TicketJob
 
 JOB = TicketJob(
     "PROJ-1",
@@ -56,6 +57,27 @@ class FakeGitHub:
 
     def body(self, method, suffix):
         return next(b for m, p, b in self.requests if m == method and p.endswith(suffix))
+
+
+class PrBodyTests(unittest.TestCase):
+    def test_reports_tests_and_flags_edited_existing_tests(self):
+        agent = dataclasses.replace(
+            result(),
+            changes=[
+                FileChange("M", "backend/test_routes.py"),
+                FileChange("A", "backend/test_new.py"),
+                FileChange("M", "backend/routes.py"),
+            ],
+            tests_passed=True,
+            attempts=2,
+        )
+
+        body = github_client.build_pr_body(JOB, agent)
+
+        self.assertIn("passed in an isolated sandbox after 2 attempts", body)
+        self.assertIn("[!WARNING]", body)
+        self.assertIn("`backend/test_routes.py`", body)
+        self.assertNotIn("`backend/test_new.py`", body)
 
 
 class ParseRepoTests(unittest.TestCase):
