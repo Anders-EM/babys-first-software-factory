@@ -10,13 +10,16 @@ Build a basic software factory that turns Jira tickets into pull requests automa
 2. **Jira Automation**: An automation rule sends a POST web request to the webapp's webhook. The request includes the ticket details and a shared-secret header.
 3. **Webhook (backend)**: The FastAPI backend verifies the secret, parses the ticket payload, and starts a job.
 4. **Sandbox provisioning**: The backend picks an approved repository and base
-   branch, then provisions a [Modal](https://modal.com) sandbox. Trusted setup
-   code clones the repo and creates a local branch such as `jira/PROJ-123`.
-5. **Agent work**: The agent receives the issue key, summary, and optional
-   description as task data. It edits and tests the checked-out repo and hands
-   the changes back without GitHub write credentials.
-6. **PR creation**: The backend pushes the branch and opens a pull request
-   linking the Jira ticket.
+   branch, then provisions a [Modal](https://modal.com) agent sandbox. Trusted
+   setup code clones the repo and creates a local branch such as `jira/PROJ-123`.
+5. **Agent work**: Aider sends the ticket and repository context to the model API,
+   applies the returned edits locally, and hands the changes back to the backend
+   without GitHub write credentials.
+6. **Test gate**: The backend applies the changes to the same base commit in a
+   separate sandbox with no network or secrets. If tests fail, it sends the
+   failure output back to Aider for up to three fixes, retesting each revision.
+7. **PR creation**: If there are changes and they pass tests, the backend commits
+   them, creates the branch, and opens a pull request linked to the Jira ticket.
 
 ## Stack
 
@@ -49,10 +52,17 @@ Build a basic software factory that turns Jira tickets into pull requests automa
 - [x] Select and configure the coding agent and its model-provider API key
   (Aider 0.86.2 with OpenAI `gpt-4.1-mini`, key in the `openai-secret` Modal Secret)
 - [x] Run the agent on the checked-out branch and capture the resulting diff
-- [ ] Run the repo's tests after the agent and fail the job if they fail
+- [x] Give Aider eligible file contents for small repositories, with a repo-map
+  fallback for larger ones (verified live: SMOKE-14 passed after a fix)
+- [x] Run the repo's tests after the agent and fail the job if they fail
+  (separate sandbox with no secrets or network; failures go back to Aider for
+  up to 3 fixes; verified live: SMOKE-13 failed, then passed on attempt 2)
+- [x] Include the test result and attempt count in the PR and flag changes to
+  existing tests
 - [x] Push the completed branch and have the backend create a PR linked to the Jira ticket
   (backend commits via the GitHub API, creates `jira/<KEY>`, and opens the PR;
   verified end to end: Jira task KAN-5 opened PR #4)
+- [ ] Verify the full test-and-fix loop from a real Jira transition through PR creation
 - [ ] Report job progress, failures, and the PR link back to Jira
 - [ ] Add safeguards for untrusted ticket content, sandbox network access, concurrency, runtime, and model spend
 
@@ -75,6 +85,13 @@ Build a basic software factory that turns Jira tickets into pull requests automa
   webhook handler instead of creating the file. Use
   `{{issue.description.text.asJsonString}}` in the automation body to send plain
   text (verified: the next ticket's PR followed the work item).
+- When a ticket doesn't name the file to edit, Aider often applied nothing
+  (SMOKE-10 to SMOKE-12): the model proposed an edit to a file that wasn't open
+  in Aider, and didn't resend it after Aider opened the file. Fixed for small
+  repos by opening every tracked text file up front (SMOKE-14 passed). Repos over
+  250 KB of text still fall back to Aider's repo map and can hit this again.
+- The test image installs dependencies from the base commit, so a ticket that
+  adds a dependency fails its tests in the offline test sandbox.
 
 ## Open questions
 
