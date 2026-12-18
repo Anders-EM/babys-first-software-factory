@@ -83,4 +83,11 @@ def handle_jira_webhook(
     issue: Annotated[JiraIssue, Depends(validate_jira_webhook)],
 ) -> dict[str, str]:
     create_environment(issue)
+
+    # Implement KAN-7: create proof.md with timestamp and note
+    import datetime
+    proof_content = f"# Proof of change\n\nModal made the change at {datetime.datetime.utcnow().isoformat()}Z\n"
+    with open("proof.md", "w", encoding="utf-8") as f:
+        f.write(proof_content)
+
     return {"status": "accepted", "issue_key": issue.key}
