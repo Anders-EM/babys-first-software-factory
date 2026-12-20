@@ -7,20 +7,11 @@ from fastapi.testclient import TestClient
 from backend import environments, github_client, routes
 from backend.main import app
 
-SECRET = "test-secret"
-PAYLOAD = {
-    "issue": {
-        "key": "PROJ-123",
-        "fields": {"summary": "Add login", "description": "Details", "priority": "High"},
-    },
-    "extra": "ignored",
-}
-
 
 class JiraWebhookTests(unittest.TestCase):
     def setUp(self) -> None:
         patcher = mock.patch.dict(
-            os.environ, {"JIRA_WEBHOOK_SECRET": SECRET, "GITHUB_TOKEN": "gh-token"}
+            os.environ, {"JIRA_WEBHOOK_SECRET": "test-secret", "GITHUB_TOKEN": "gh-token"}
         )
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -32,11 +23,17 @@ class JiraWebhookTests(unittest.TestCase):
         self.addCleanup(pr_patcher.stop)
         self.client = TestClient(app)
 
-    def post(self, json=PAYLOAD, headers=None):
-        return self.client.post("/webhooks/jira", json=json, headers=headers or {})
+    def post(self, json=None, headers=None):
+        return self.client.post("/webhooks/jira", json=json or {
+            "issue": {
+                "key": "PROJ-123",
+                "fields": {"summary": "Add login", "description": "Details", "priority": "High"},
+            },
+            "extra": "ignored",
+        }, headers=headers or {})
 
     def test_valid_secret_accepted(self) -> None:
-        response = self.post(headers={"X-Webhook-Secret": SECRET})
+        response = self.post(headers={"X-Webhook-Secret": "test-secret"})
         self.assertEqual(response.status_code, 202)
         self.assertEqual(response.json()["issue_key"], "PROJ-123")
         job = environments.TicketJob(
@@ -52,14 +49,14 @@ class JiraWebhookTests(unittest.TestCase):
     def test_missing_github_token_skips_agent_run(self) -> None:
         del os.environ["GITHUB_TOKEN"]
         with self.assertLogs("backend.routes", "ERROR"):
-            response = self.post(headers={"X-Webhook-Secret": SECRET})
+            response = self.post(headers={"X-Webhook-Secret": "test-secret"})
         self.assertEqual(response.status_code, 202)
         self.run_ticket.assert_not_called()
 
     def test_agent_failure_is_logged_and_no_pr_is_opened(self) -> None:
         self.run_ticket.side_effect = environments.SetupError("boom")
         with self.assertLogs("backend.routes", "ERROR") as logs:
-            response = self.post(headers={"X-Webhook-Secret": SECRET})
+            response = self.post(headers={"X-Webhook-Secret": "test-secret"})
         self.assertEqual(response.status_code, 202)
         self.assertIn("boom", "\n".join(logs.output))
         self.open_ticket_pr.assert_not_called()
@@ -72,12 +69,12 @@ class JiraWebhookTests(unittest.TestCase):
 
     def test_unset_secret_env_returns_500(self) -> None:
         del os.environ["JIRA_WEBHOOK_SECRET"]
-        response = self.post(headers={"X-Webhook-Secret": SECRET})
+        response = self.post(headers={"X-Webhook-Secret": "test-secret"})
         self.assertEqual(response.status_code, 500)
 
     def test_invalid_payload_rejected(self) -> None:
         response = self.post(
-            json={"issue": {"fields": {}}}, headers={"X-Webhook-Secret": SECRET}
+            json={"issue": {"fields": {}}}, headers={"X-Webhook-Secret": "test-secret"}
         )
         self.assertEqual(response.status_code, 422)
         self.run_ticket.assert_not_called()
@@ -87,14 +84,25 @@ class JiraWebhookTests(unittest.TestCase):
             with self.subTest(key=key, summary=summary):
                 response = self.post(
                     json={"issue": {"key": key, "fields": {"summary": summary}}},
-                    headers={"X-Webhook-Secret": SECRET},
+                    headers={"X-Webhook-Secret": "test-secret"},
                 )
                 self.assertEqual(response.status_code, 422)
         self.run_ticket.assert_not_called()
 
     def test_invalid_payload_without_secret_is_unauthorized(self) -> None:
-        self.assertEqual(self.post(json={}).status_code, 401)
+        self.assertEqual(self.post(json={}, headers=None).status_code, 401)
         self.run_ticket.assert_not_called()
+
+
+class HomePageTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.client = TestClient(app)
+
+    def test_home_returns_200_and_html(self) -> None:
+        response = self.client.get("/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("text/html", response.headers["content-type"])
+        self.assertIn("Software Factory", response.text)
 
 
 if __name__ == "__main__":
