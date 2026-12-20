@@ -44,9 +44,12 @@ Build a basic software factory that turns Jira tickets into pull requests automa
   from its base branch, create `jira/<ISSUE-KEY>` locally, and write the ticket
   data to a task file. Verify the branch and file, then tear down the sandbox.
 - [ ] Map Jira projects to allowed target repositories and branches
-- [ ] Add persistent job status and idempotency so Jira retries do not launch duplicate work
+- [x] Add persistent job status and idempotency so Jira retries do not launch duplicate work
+  (SQLite `jobs` table; one running or PR-opened job per issue, repo, and base
+  branch; failed, empty, and interrupted jobs can rerun. Single instance only)
 - [ ] Move sandbox provisioning to an asynchronous worker and return promptly from the webhook
-  (interim: an in-process FastAPI background task; jobs are lost if the server restarts)
+  (interim: an in-process FastAPI background task; jobs are lost if the server
+  restarts and are marked `interrupted` on the next startup)
 - [ ] Configure Modal credentials/secrets for the deployed backend and sandbox
 - [ ] Add repository access using least-privilege GitHub App credentials
 - [x] Select and configure the coding agent and its model-provider API key
@@ -98,4 +101,5 @@ Build a basic software factory that turns Jira tickets into pull requests automa
 - Should the agent stay on OpenAI, or move to another provider or a model hosted on Modal?
 - Which Jira projects may target which repositories and base branches?
 - Should failed jobs retry automatically, and what should the retry limit be?
-- Where should job state be stored?
+- Where should job state be stored? SQLite for now; move to Postgres if the
+  backend needs more than one instance or the host has no persistent disk.

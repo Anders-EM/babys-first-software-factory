@@ -82,6 +82,23 @@ many attempts it took, and warns if the agent modified or deleted existing tests
 If the agent changed nothing, no PR is opened. Because Jira has already received
 its 202, the PR link or any failure appears in the server log.
 
+### Duplicate protection and job status
+
+Each accepted ticket gets a row in a SQLite `jobs` table at `data/jobs.db`
+(gitignored; set `JOBS_DB_PATH` to move it). The row records the status
+(`running`, `succeeded`, `no_changes`, `failed`, or `interrupted`), attempt
+count, PR URL, and error. The webhook claims the row before it returns 202. If
+the same issue, repo, and base branch already has a `running` or `succeeded` job,
+it returns `200 {"status": "duplicate", ...}` and starts nothing, so Jira retries
+and repeated transitions don't launch duplicate agents. Moving a ticket to In
+Progress again reruns it only if the last job failed, made no changes, or was
+interrupted. On startup, jobs still marked `running` are marked `interrupted`,
+because their background tasks died with the previous process. SQLite needs a
+single server instance with a persistent disk.
+
+`GET /jobs/<ISSUE-KEY>` returns the latest job for an issue. It requires the same
+`X-Webhook-Secret` header as the webhook.
+
 Aider uses the `openai-secret` Modal Secret, which must contain `OPENAI_API_KEY`:
 
 ```sh
