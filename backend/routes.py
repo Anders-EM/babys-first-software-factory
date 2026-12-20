@@ -3,11 +3,11 @@ import logging
 import os
 from typing import Annotated, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Response, status
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
-from backend import environments, github_client
+from backend import environments, github_client, jobs
 
 logger = logging.getLogger(__name__)
 
@@ -92,36 +92,70 @@ def validate_jira_webhook(
     return payload.issue
 
 
-def create_environment(issue: JiraIssue, background_tasks: BackgroundTasks) -> None:
+def build_job(issue: JiraIssue) -> environments.TicketJob:
     # Repo and base branch come from backend config, never from ticket text.
-    job = environments.TicketJob(
+    return environments.TicketJob(
         issue_key=issue.key,
         summary=issue.fields.summary,
         description=issue.fields.description,
         repo_url=TARGET_REPO_URL,
         base_branch=TARGET_BASE_BRANCH,
     )
-    # The agent takes minutes, so run it after the response is sent to Jira.
-    background_tasks.add_task(process_ticket, job)
 
 
-def process_ticket(job: environments.TicketJob) -> None:
-    """Run the agent for a ticket and open a PR. Runs after Jira gets its 202."""
-    token = os.environ.get("GITHUB_TOKEN")
-    if not token:
-        logger.error("%s: GITHUB_TOKEN is not set; skipping the agent run", job.issue_key)
-        return
+def process_ticket(job: environments.TicketJob, job_id: int) -> None:
+    """Run the agent for a ticket, open a PR, and record the outcome.
+
+    Runs after Jira gets its 202.
+    """
+    outcome: dict = {"status": jobs.FAILED, "error": "Job ended unexpectedly"}
     try:
+        token = os.environ.get("GITHUB_TOKEN")
+        if not token:
+            logger.error("%s: GITHUB_TOKEN is not set; skipping the agent run", job.issue_key)
+            outcome["error"] = "GITHUB_TOKEN is not set"
+            return
         result = environments.run_ticket(job)
-        github_client.open_ticket_pr(job, result, token)
-    except Exception:
+        url = github_client.open_ticket_pr(job, result, token)
+        outcome = {
+            "status": jobs.SUCCEEDED if url else jobs.NO_CHANGES,
+            "attempts": result.attempts,
+            "pr_url": url,
+        }
+    except Exception as exc:
         logger.exception("%s: ticket processing failed", job.issue_key)
+        outcome["error"] = f"{type(exc).__name__}: {exc}"[:2000]
+    finally:
+        jobs.finish(job_id, **outcome)
 
 
 @router.post("/webhooks/jira", status_code=status.HTTP_202_ACCEPTED)
 def handle_jira_webhook(
     issue: Annotated[JiraIssue, Depends(validate_jira_webhook)],
     background_tasks: BackgroundTasks,
-) -> dict[str, str]:
-    create_environment(issue, background_tasks)
-    return {"status": "accepted", "issue_key": issue.key}
+    response: Response,
+) -> dict:
+    job = build_job(issue)
+    job_id = jobs.claim(job.issue_key, job.repo_url, job.base_branch)
+    if job_id is None:
+        # 200, not an error, so Jira Automation doesn't retry.
+        existing = jobs.latest(job.issue_key) or {}
+        logger.info("%s: duplicate request; job is %s", job.issue_key, existing.get("status"))
+        response.status_code = status.HTTP_200_OK
+        return {
+            "status": "duplicate",
+            "issue_key": issue.key,
+            "job_status": existing.get("status"),
+            "pr_url": existing.get("pr_url"),
+        }
+    # The agent takes minutes, so run it after the response is sent to Jira.
+    background_tasks.add_task(process_ticket, job, job_id)
+    return {"status": "accepted", "issue_key": issue.key, "job_id": job_id}
+
+
+@router.get("/jobs/{issue_key}", dependencies=[Depends(verify_secret)])
+def get_job(issue_key: str) -> dict:
+    job = jobs.latest(issue_key)
+    if job is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No job for this issue")
+    return job

@@ -1,13 +1,15 @@
 import os
+import tempfile
 import unittest
 from unittest import mock
 
 from fastapi.testclient import TestClient
 
-from backend import environments, github_client, routes
+from backend import environments, github_client, jobs, routes
 from backend.main import app
 
 SECRET = "test-secret"
+PR_URL = "https://github.com/o/r/pull/1"
 PAYLOAD = {
     "issue": {
         "key": "PROJ-123",
@@ -19,16 +21,25 @@ PAYLOAD = {
 
 class JiraWebhookTests(unittest.TestCase):
     def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
         patcher = mock.patch.dict(
-            os.environ, {"JIRA_WEBHOOK_SECRET": SECRET, "GITHUB_TOKEN": "gh-token"}
+            os.environ,
+            {
+                "JIRA_WEBHOOK_SECRET": SECRET,
+                "GITHUB_TOKEN": "gh-token",
+                jobs.DB_PATH_ENV_VAR: os.path.join(tmp.name, "jobs.db"),
+            },
         )
         patcher.start()
         self.addCleanup(patcher.stop)
         provisioner = mock.patch.object(environments, "run_ticket")
         self.run_ticket = provisioner.start()
+        self.run_ticket.return_value = mock.Mock(attempts=2)
         self.addCleanup(provisioner.stop)
         pr_patcher = mock.patch.object(github_client, "open_ticket_pr")
         self.open_ticket_pr = pr_patcher.start()
+        self.open_ticket_pr.return_value = PR_URL
         self.addCleanup(pr_patcher.stop)
         self.client = TestClient(app)
 
@@ -95,6 +106,54 @@ class JiraWebhookTests(unittest.TestCase):
     def test_invalid_payload_without_secret_is_unauthorized(self) -> None:
         self.assertEqual(self.post(json={}).status_code, 401)
         self.run_ticket.assert_not_called()
+
+    def test_job_outcome_is_recorded(self) -> None:
+        self.post(headers={"X-Webhook-Secret": SECRET})
+        response = self.client.get("/jobs/PROJ-123", headers={"X-Webhook-Secret": SECRET})
+        self.assertEqual(response.status_code, 200)
+        job = response.json()
+        self.assertEqual(
+            (job["status"], job["attempts"], job["pr_url"]), (jobs.SUCCEEDED, 2, PR_URL)
+        )
+
+    def test_job_status_requires_secret(self) -> None:
+        self.assertEqual(self.client.get("/jobs/PROJ-123").status_code, 401)
+
+    def test_duplicate_while_running_does_not_start_another_job(self) -> None:
+        jobs.claim("PROJ-123", routes.TARGET_REPO_URL, routes.TARGET_BASE_BRANCH)
+        response = self.post(headers={"X-Webhook-Secret": SECRET})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "duplicate")
+        self.assertEqual(response.json()["job_status"], jobs.RUNNING)
+        self.run_ticket.assert_not_called()
+
+    def test_ticket_with_opened_pr_is_not_rerun(self) -> None:
+        self.post(headers={"X-Webhook-Secret": SECRET})
+        response = self.post(headers={"X-Webhook-Secret": SECRET})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["pr_url"], PR_URL)
+        self.run_ticket.assert_called_once()
+
+    def test_failed_or_empty_job_can_be_rerun(self) -> None:
+        self.run_ticket.side_effect = environments.SetupError("boom")
+        with self.assertLogs("backend.routes", "ERROR"):
+            self.post(headers={"X-Webhook-Secret": SECRET})
+        self.assertEqual(jobs.latest("PROJ-123")["status"], jobs.FAILED)
+        self.assertIn("boom", jobs.latest("PROJ-123")["error"])
+
+        self.run_ticket.side_effect = None
+        self.open_ticket_pr.return_value = None
+        self.assertEqual(self.post(headers={"X-Webhook-Secret": SECRET}).status_code, 202)
+        self.assertEqual(jobs.latest("PROJ-123")["status"], jobs.NO_CHANGES)
+        self.assertEqual(self.post(headers={"X-Webhook-Secret": SECRET}).status_code, 202)
+        self.assertEqual(self.run_ticket.call_count, 3)
+
+    def test_job_cut_off_by_restart_can_be_rerun(self) -> None:
+        jobs.claim("PROJ-123", routes.TARGET_REPO_URL, routes.TARGET_BASE_BRANCH)
+        with self.assertLogs("backend.jobs", "WARNING"):
+            self.assertEqual(jobs.recover_interrupted(), 1)
+        self.assertEqual(self.post(headers={"X-Webhook-Secret": SECRET}).status_code, 202)
+        self.run_ticket.assert_called_once()
 
 
 class HomePageTests(unittest.TestCase):
