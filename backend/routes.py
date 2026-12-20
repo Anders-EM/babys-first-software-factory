@@ -4,6 +4,7 @@ import os
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, status
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from backend import environments, github_client
@@ -22,6 +23,28 @@ TARGET_BASE_BRANCH = os.environ.get("TARGET_BASE_BRANCH", "main")
 @router.get("/api/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@router.get("/", response_class=HTMLResponse)
+def home() -> HTMLResponse:
+    html_content = """
+    <!DOCTYPE html>
+    <html lang="en">
+      <head>
+        <meta charset="UTF-8" />
+        <title>Software Factory</title>
+      </head>
+      <body>
+        <main>
+          <h1>Software Factory</h1>
+          <p>This server receives Jira webhooks and creates pull requests automatically.</p>
+          <p><a href="/api/health">API Health</a></p>
+          <p><a href="/docs">API Docs</a></p>
+        </main>
+      </body>
+    </html>
+    """
+    return HTMLResponse(content=html_content, status_code=200)
 
 
 class JiraIssueFields(BaseModel):

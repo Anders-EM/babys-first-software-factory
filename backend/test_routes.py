@@ -97,5 +97,16 @@ class JiraWebhookTests(unittest.TestCase):
         self.run_ticket.assert_not_called()
 
 
+class HomePageTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.client = TestClient(app)
+
+    def test_home_returns_200_and_html(self) -> None:
+        response = self.client.get("/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("text/html", response.headers["content-type"])
+        self.assertIn("Software Factory", response.text)
+
+
 if __name__ == "__main__":
     unittest.main()
