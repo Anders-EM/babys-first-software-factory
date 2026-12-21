@@ -58,3 +58,9 @@ def delete_expired(now: Optional[datetime] = None) -> int:
     cutoff = _cutoff(now or datetime.now(timezone.utc), RETENTION_DAYS)
     with closing(_connect()) as conn, conn:
         return conn.execute("DELETE FROM chat_messages WHERE created_at < ?", (cutoff,)).rowcount
+
+
+def delete_message(message_id: int) -> None:
+    """Delete a message by its ID."""
+    with closing(_connect()) as conn, conn:
+        conn.execute("DELETE FROM chat_messages WHERE id = ?", (message_id,))
