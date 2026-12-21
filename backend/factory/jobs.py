@@ -4,17 +4,14 @@ Uses SQLite, so the server must run as a single instance with a persistent disk.
 """
 
 import logging
-import os
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Optional
 
-logger = logging.getLogger(__name__)
+from backend import db
 
-DB_PATH_ENV_VAR = "JOBS_DB_PATH"
-DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "jobs.db"
+logger = logging.getLogger(__name__)
 
 RUNNING = "running"
 SUCCEEDED = "succeeded"
@@ -48,12 +45,7 @@ def _now() -> str:
 
 
 def _connect() -> sqlite3.Connection:
-    path = Path(os.environ.get(DB_PATH_ENV_VAR, DEFAULT_DB_PATH))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path, timeout=10)
-    conn.row_factory = sqlite3.Row
-    conn.executescript(_SCHEMA)
-    return conn
+    return db.connect(_SCHEMA)
 
 
 def claim(issue_key: str, repo_url: str, base_branch: str) -> Optional[int]:

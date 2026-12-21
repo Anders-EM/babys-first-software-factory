@@ -1,0 +1,147 @@
+:root {
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: #1f2328;
+  background: #f6f8fa;
+}
+
+body {
+  margin: 0;
+}
+
+.lobby {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-sizing: border-box;
+  max-width: 720px;
+  height: 100vh;
+  margin: 0 auto;
+  padding: 16px;
+}
+
+.lobby-header h1 {
+  margin: 0 0 4px;
+  font-size: 1.4rem;
+}
+
+.lobby-status {
+  margin: 0;
+  color: #59636e;
+}
+
+.lobby-status-connected::before,
+.lobby-status-connecting::before,
+.lobby-status-disconnected::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: #bf8700;
+}
+
+.lobby-status-connected::before {
+  background: #1a7f37;
+}
+
+.lobby-status-disconnected::before {
+  background: #cf222e;
+}
+
+.lobby-messages {
+  flex: 1;
+  overflow-y: auto;
+  margin: 0;
+  padding: 12px;
+  list-style: none;
+  border: 1px solid #d1d9e0;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.lobby-messages li + li {
+  margin-top: 10px;
+}
+
+.lobby-messages p {
+  margin: 2px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.lobby-author {
+  font-weight: 600;
+}
+
+.own .lobby-author {
+  color: #0969da;
+}
+
+.lobby-messages time {
+  margin-left: 8px;
+  font-size: 0.8rem;
+  color: #59636e;
+}
+
+.lobby-empty {
+  color: #59636e;
+}
+
+.lobby-form {
+  display: flex;
+  gap: 8px;
+}
+
+.lobby-form input {
+  flex: 1;
+  padding: 8px 10px;
+  font: inherit;
+  border: 1px solid #d1d9e0;
+  border-radius: 6px;
+}
+
+.lobby-form button {
+  padding: 8px 16px;
+  font: inherit;
+  color: #fff;
+  background: #1f883d;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.lobby-form button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.lobby-error {
+  margin: 0;
+  color: #cf222e;
+}
+
+.lobby-footer {
+  font-size: 0.85rem;
+  color: #59636e;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.lobby-notice {
+  padding: 8px 10px;
+  border-left: 3px solid #0969da;
+  border-radius: 4px;
+  background: #ddf4ff;
+}
+
+.lobby-notice .lobby-author {
+  color: #0969da;
+}

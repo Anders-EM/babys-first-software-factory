@@ -27,6 +27,31 @@ Build a basic software factory that turns Jira tickets into pull requests automa
 - Modal for sandboxed execution
 - GitHub API for branches and PRs
 - Jira Automation for webhook triggering
+- React + Vite frontend, with Python Socket.IO for the realtime lobby
+
+## Lobby home page
+
+The server's home page is a live chat lobby (see the README's Lobby section).
+FastAPI stays the only server: python-socketio wraps it, and Node.js is only
+used to build the frontend.
+
+- [x] Add React to the Vite frontend, serve the build from FastAPI at `/`, and
+  proxy `/socket.io` (including WebSockets) through Vite in development
+- [x] One shared room with random per-connection names
+- [x] Chat over Socket.IO with acknowledgements (no POST endpoint), saved in a
+  SQLite `chat_messages` table; the latest 100 messages load on join
+- [x] Validation (1–500 characters) and a rate limit (5 messages per 5 seconds)
+- [x] Delete messages older than 7 days at startup and every hour
+- [x] Reorganize the code. Backend: grouped by feature into `factory/` and
+  `lobby/`, a shared `db.py`, `scripts/` for standalone scripts, and tests in
+  `backend/tests/` mirroring those folders. Frontend: `pages/`, `components/`,
+  `hooks/`, `lib/`, and `styles/`
+- [ ] Cursor presence (deferred): share each user's pointer position in the lobby
+  as throttled, volatile Socket.IO events with normalized 0–1 coordinates. The
+  server validates and rate-limits them, relays them to other users, and never
+  stores them. Remote cursors hide on pointer exit, disconnect, or inactivity.
+- [ ] Decide whether the open, unauthenticated lobby is acceptable before
+  exposing the server publicly (anyone with the URL can read and post)
 
 ## Milestones
 

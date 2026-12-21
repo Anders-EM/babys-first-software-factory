@@ -5,7 +5,8 @@ from unittest import mock
 
 from fastapi.testclient import TestClient
 
-from backend import environments, github_client, jobs, routes
+from backend import db
+from backend.factory import github_client, jobs, routes, sandbox
 from backend.main import app
 
 SECRET = "test-secret"
@@ -28,12 +29,12 @@ class JiraWebhookTests(unittest.TestCase):
             {
                 "JIRA_WEBHOOK_SECRET": SECRET,
                 "GITHUB_TOKEN": "gh-token",
-                jobs.DB_PATH_ENV_VAR: os.path.join(tmp.name, "jobs.db"),
+                db.DB_PATH_ENV_VAR: os.path.join(tmp.name, "jobs.db"),
             },
         )
         patcher.start()
         self.addCleanup(patcher.stop)
-        provisioner = mock.patch.object(environments, "run_ticket")
+        provisioner = mock.patch.object(sandbox, "run_ticket")
         self.run_ticket = provisioner.start()
         self.run_ticket.return_value = mock.Mock(attempts=2)
         self.addCleanup(provisioner.stop)
@@ -50,7 +51,7 @@ class JiraWebhookTests(unittest.TestCase):
         response = self.post(headers={"X-Webhook-Secret": SECRET})
         self.assertEqual(response.status_code, 202)
         self.assertEqual(response.json()["issue_key"], "PROJ-123")
-        job = environments.TicketJob(
+        job = sandbox.TicketJob(
             issue_key="PROJ-123",
             summary="Add login",
             description="Details",
@@ -62,14 +63,14 @@ class JiraWebhookTests(unittest.TestCase):
 
     def test_missing_github_token_skips_agent_run(self) -> None:
         del os.environ["GITHUB_TOKEN"]
-        with self.assertLogs("backend.routes", "ERROR"):
+        with self.assertLogs("backend.factory.routes", "ERROR"):
             response = self.post(headers={"X-Webhook-Secret": SECRET})
         self.assertEqual(response.status_code, 202)
         self.run_ticket.assert_not_called()
 
     def test_agent_failure_is_logged_and_no_pr_is_opened(self) -> None:
-        self.run_ticket.side_effect = environments.SetupError("boom")
-        with self.assertLogs("backend.routes", "ERROR") as logs:
+        self.run_ticket.side_effect = sandbox.SetupError("boom")
+        with self.assertLogs("backend.factory.routes", "ERROR") as logs:
             response = self.post(headers={"X-Webhook-Secret": SECRET})
         self.assertEqual(response.status_code, 202)
         self.assertIn("boom", "\n".join(logs.output))
@@ -135,8 +136,8 @@ class JiraWebhookTests(unittest.TestCase):
         self.run_ticket.assert_called_once()
 
     def test_failed_or_empty_job_can_be_rerun(self) -> None:
-        self.run_ticket.side_effect = environments.SetupError("boom")
-        with self.assertLogs("backend.routes", "ERROR"):
+        self.run_ticket.side_effect = sandbox.SetupError("boom")
+        with self.assertLogs("backend.factory.routes", "ERROR"):
             self.post(headers={"X-Webhook-Secret": SECRET})
         self.assertEqual(jobs.latest("PROJ-123")["status"], jobs.FAILED)
         self.assertIn("boom", jobs.latest("PROJ-123")["error"])
@@ -150,21 +151,10 @@ class JiraWebhookTests(unittest.TestCase):
 
     def test_job_cut_off_by_restart_can_be_rerun(self) -> None:
         jobs.claim("PROJ-123", routes.TARGET_REPO_URL, routes.TARGET_BASE_BRANCH)
-        with self.assertLogs("backend.jobs", "WARNING"):
+        with self.assertLogs("backend.factory.jobs", "WARNING"):
             self.assertEqual(jobs.recover_interrupted(), 1)
         self.assertEqual(self.post(headers={"X-Webhook-Secret": SECRET}).status_code, 202)
         self.run_ticket.assert_called_once()
-
-
-class HomePageTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.client = TestClient(app)
-
-    def test_home_returns_200_and_html(self) -> None:
-        response = self.client.get("/")
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("text/html", response.headers["content-type"])
-        self.assertIn("Software Factory", response.text)
 
 
 if __name__ == "__main__":

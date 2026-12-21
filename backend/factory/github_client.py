@@ -11,7 +11,7 @@ from typing import Optional
 
 import httpx
 
-from backend.environments import (
+from backend.factory.sandbox import (
     TEST_COMMAND,
     AgentResult,
     ChangedFile,
