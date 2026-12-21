@@ -4,10 +4,9 @@ import os
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Response, status
-from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
-from backend import environments, github_client, jobs
+from backend.factory import github_client, jobs, sandbox
 
 logger = logging.getLogger(__name__)
 
@@ -18,33 +17,6 @@ TARGET_REPO_URL = os.environ.get(
     "TARGET_REPO_URL", "https://github.com/Anders-EM/babys-first-software-factory.git"
 )
 TARGET_BASE_BRANCH = os.environ.get("TARGET_BASE_BRANCH", "main")
-
-
-@router.get("/api/health")
-def health() -> dict[str, str]:
-    return {"status": "ok"}
-
-
-@router.get("/", response_class=HTMLResponse)
-def home() -> HTMLResponse:
-    html_content = """
-    <!DOCTYPE html>
-    <html lang="en">
-      <head>
-        <meta charset="UTF-8" />
-        <title>Software Factory</title>
-      </head>
-      <body>
-        <main>
-          <h1>Software Factory</h1>
-          <p>This server receives Jira webhooks and creates pull requests automatically.</p>
-          <p><a href="/api/health">API Health</a></p>
-          <p><a href="/docs">API Docs</a></p>
-        </main>
-      </body>
-    </html>
-    """
-    return HTMLResponse(content=html_content, status_code=200)
 
 
 class JiraIssueFields(BaseModel):
@@ -92,9 +64,9 @@ def validate_jira_webhook(
     return payload.issue
 
 
-def build_job(issue: JiraIssue) -> environments.TicketJob:
+def build_job(issue: JiraIssue) -> sandbox.TicketJob:
     # Repo and base branch come from backend config, never from ticket text.
-    return environments.TicketJob(
+    return sandbox.TicketJob(
         issue_key=issue.key,
         summary=issue.fields.summary,
         description=issue.fields.description,
@@ -103,7 +75,7 @@ def build_job(issue: JiraIssue) -> environments.TicketJob:
     )
 
 
-def process_ticket(job: environments.TicketJob, job_id: int) -> None:
+def process_ticket(job: sandbox.TicketJob, job_id: int) -> None:
     """Run the agent for a ticket, open a PR, and record the outcome.
 
     Runs after Jira gets its 202.
@@ -115,7 +87,7 @@ def process_ticket(job: environments.TicketJob, job_id: int) -> None:
             logger.error("%s: GITHUB_TOKEN is not set; skipping the agent run", job.issue_key)
             outcome["error"] = "GITHUB_TOKEN is not set"
             return
-        result = environments.run_ticket(job)
+        result = sandbox.run_ticket(job)
         url = github_client.open_ticket_pr(job, result, token)
         outcome = {
             "status": jobs.SUCCEEDED if url else jobs.NO_CHANGES,

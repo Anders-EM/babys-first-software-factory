@@ -1,8 +1,8 @@
 # software-factory
 
 Repo to practice building a software factory with ephemeral agents. It contains
-a TypeScript frontend and a Python (FastAPI) backend that receives Jira webhooks.
-See [plan.md](plan.md) for the overall design.
+a React (TypeScript) lobby frontend and a Python (FastAPI) backend that receives
+Jira webhooks. See [plan.md](plan.md) for the overall design.
 
 ## System flow
 
@@ -43,8 +43,85 @@ npm --prefix frontend install
 npm --prefix frontend run dev
 ```
 
-Open the URL printed by Vite. The frontend calls the backend's `/api/health`
-endpoint through the development proxy.
+Open the URL printed by Vite to see the lobby. Vite proxies `/api` and
+`/socket.io` (including WebSocket upgrades) to FastAPI, so Node.js only runs the
+frontend tooling; the backend remains the single server.
+
+To serve the built frontend from FastAPI, run:
+
+```sh
+npm --prefix frontend run build
+```
+
+FastAPI serves `frontend/dist` at `/` and its assets from `/assets`. If the
+frontend has not been built, `/` displays the build and development-server
+instructions instead. The Jira webhook, job status, API health, and API docs
+remain available at their existing paths.
+
+## Lobby
+
+The home page (`/`) is a React chat lobby. Everyone joins one room and gets a
+random name (for example "Calm Raven 63") that changes on every reconnect. The
+page shows the connection status and your name, the latest messages (yours in
+blue), and a message box: press Enter or **Send**. The box is disabled while
+disconnected, and the page reconnects and reloads the history on its own. Links
+to the API health check and API docs are at the bottom.
+
+There is no login: anyone who can reach the server can read recent messages and
+post. Messages are shown as plain text, never as HTML.
+
+When someone joins, the server greets them privately: "Welcome! To add a feature,
+use the Jira board here:" with a link to the board. The greeting is shown after
+the messages that were there when they joined. It isn't saved or shown to anyone
+else. Set `JIRA_BOARD_URL` to change the link; it defaults to this project's
+Jira board.
+
+The browser talks to the backend over Socket.IO (`backend/lobby/events.py`):
+
+| Direction | Event | Payload |
+|---|---|---|
+| server → client, on connect | `lobby:welcome` | `{ name, history, notice }`: the latest 100 messages (oldest first) and a greeting `{ text, url }` |
+| client → server | `chat:send` | `{ body }`; acknowledged with `{ ok: true, message }` or `{ ok: false, error }` |
+| server → everyone | `chat:message` | `{ id, author, body, created_at }` |
+
+The server sets the author, ID, and time. Messages must be 1–500 characters
+after trimming, and each connection may send 5 messages per 5 seconds. Messages
+are saved in a `chat_messages` table in the same SQLite file as job records
+(`JOBS_DB_PATH`) before they're broadcast. Messages older than 7 days are hidden
+and are deleted at startup and every hour.
+
+If a send gets no reply within 5 seconds, the page says the message may not have
+been delivered and doesn't resend it. While disconnected, sending is blocked, so
+messages are never queued and sent late.
+
+## Project layout
+
+```text
+backend/
+  main.py             App entry point: FastAPI + Socket.IO, home page, health, startup/cleanup
+  db.py               Shared SQLite file (JOBS_DB_PATH, default data/jobs.db)
+  requirements.txt
+  factory/            Jira ticket → pull request
+    routes.py         Jira webhook and GET /jobs/{issue_key}
+    jobs.py           jobs table (duplicate protection)
+    sandbox.py        Modal sandboxes, Aider, and the test-and-fix loop
+    github_client.py  Commits, branches, and pull requests
+  lobby/              Chat lobby
+    events.py         Socket.IO events (names, history, chat)
+    messages.py       chat_messages table
+  scripts/
+    modal_hello.py    Standalone Modal smoke test (not imported by the app)
+  tests/              Unit tests, mirroring the folders above (factory/, lobby/)
+frontend/
+  index.html        Mounts the React app
+  src/
+    main.tsx        Entry point: renders the page and loads styles
+    pages/          Pages that are loaded (LobbyPage)
+    components/     UI pieces used by pages (Chat.tsx: MessageList, MessageForm, ConnectionStatus)
+    hooks/          React hooks (useLobby: socket state, history, sending)
+    lib/            Shared clients (the Socket.IO connection)
+    styles/         CSS
+```
 
 ## Jira webhook
 
@@ -137,3 +214,7 @@ template placeholder.
 python -m unittest discover -s backend
 npm --prefix frontend run build
 ```
+
+The test command searches `backend/` and finds the tests in `backend/tests/` and
+its `factory/` and `lobby/` subfolders.
+It's also the command the factory runs in the isolated test sandbox.

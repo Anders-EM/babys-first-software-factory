@@ -5,8 +5,8 @@ import unittest
 
 import httpx
 
-from backend import github_client
-from backend.environments import AgentResult, ChangedFile, FileChange, TicketJob
+from backend.factory import github_client
+from backend.factory.sandbox import AgentResult, ChangedFile, FileChange, TicketJob
 
 JOB = TicketJob(
     "PROJ-1",
