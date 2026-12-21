@@ -105,3 +105,28 @@ def register(sio: socketio.AsyncServer, clock: Callable[[], float] = time.monoto
             return {"ok": False, "error": "The message couldn't be saved. Try again."}
         await sio.emit("chat:message", message, room=ROOM)
         return {"ok": True, "message": message}
+
+    @sio.on("chat:delete")
+    async def chat_delete(sid: str, data: Any = None) -> dict[str, Any]:
+        author = names.get(sid)
+        if author is None:
+            return {"ok": False, "error": "Not connected to the lobby."}
+        message_id = None
+        if isinstance(data, dict):
+            message_id = data.get("id")
+        if not isinstance(message_id, int):
+            return {"ok": False, "error": "Invalid message ID."}
+        try:
+            # Verify the message belongs to the author before deleting
+            messages_list = await asyncio.to_thread(messages.recent_messages, limit=100)
+            message = next((m for m in messages_list if m["id"] == message_id), None)
+            if message is None:
+                return {"ok": False, "error": "Message not found."}
+            if message["author"] != author:
+                return {"ok": False, "error": "You can only delete your own messages."}
+            await asyncio.to_thread(messages.delete_message, message_id)
+        except Exception:
+            logger.exception("Failed to delete a lobby message")
+            return {"ok": False, "error": "The message couldn't be deleted. Try again."}
+        await sio.emit("chat:delete", {"id": message_id}, room=ROOM)
+        return {"ok": True}
