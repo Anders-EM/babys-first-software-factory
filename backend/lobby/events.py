@@ -98,6 +98,8 @@ def register(sio: socketio.AsyncServer, clock: Callable[[], float] = time.monoto
             return {"ok": False, "error": str(exc)}
         if rate_limited(sid):
             return {"ok": False, "error": "You're sending messages too quickly."}
+        if body == "/roll":
+            body = f"rolled a {random.randint(1, 6)} (1-6)"
         try:
             message = await asyncio.to_thread(messages.add_message, author, body)
         except Exception:

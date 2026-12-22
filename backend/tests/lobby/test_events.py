@@ -1,5 +1,6 @@
 import asyncio
 import unittest
+from unittest import mock
 
 import socketio
 import uvicorn
@@ -76,6 +77,36 @@ class LobbySocketTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await asyncio.wait_for(other_messages.get(), 5), message)
         self.assertEqual(await asyncio.wait_for(sender_messages.get(), 5), message)
         self.assertEqual(messages.recent_messages(), [message])
+
+    async def test_roll_is_saved_broadcast_and_returned_in_acknowledgement(self) -> None:
+        sender, sender_welcome, sender_messages = await self.connect()
+        _other, _welcome, other_messages = await self.connect()
+
+        with mock.patch.object(events.random, "randint", return_value=4):
+            ack = await sender.call("chat:send", {"body": " /roll "}, timeout=5)
+
+        expected = {
+            "id": ack["message"]["id"],
+            "author": sender_welcome["name"],
+            "body": "rolled a 4 (1-6)",
+            "created_at": ack["message"]["created_at"],
+        }
+        self.assertEqual(ack, {"ok": True, "message": expected})
+        self.assertEqual(await asyncio.wait_for(sender_messages.get(), 5), expected)
+        self.assertEqual(await asyncio.wait_for(other_messages.get(), 5), expected)
+        self.assertEqual(messages.recent_messages(), [expected])
+
+    async def test_roll_text_inside_a_normal_message_is_unchanged(self) -> None:
+        sender, _welcome, received = await self.connect()
+
+        with mock.patch.object(events.random, "randint", return_value=4) as randint:
+            ack = await sender.call("chat:send", {"body": "hello /roll"}, timeout=5)
+
+        self.assertTrue(ack["ok"])
+        self.assertEqual(ack["message"]["body"], "hello /roll")
+        self.assertEqual(await asyncio.wait_for(received.get(), 5), ack["message"])
+        self.assertEqual(messages.recent_messages(), [ack["message"]])
+        randint.assert_not_called()
 
     async def test_invalid_message_is_rejected_and_not_saved(self) -> None:
         client, _welcome, _messages = await self.connect()
