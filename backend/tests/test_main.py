@@ -15,6 +15,11 @@ class HealthEndpointTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"status": "ok"})
 
+    def test_version_route_returns_version(self) -> None:
+        response = TestClient(app).get("/api/version")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"version": "0.1.0"})
+
 
 class HomePageTests(unittest.TestCase):
     def setUp(self) -> None:
