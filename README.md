@@ -17,6 +17,42 @@ flowchart LR
     Backend -->|Create| PR[GitHub pull request]
 ```
 
+## Live hosting on Render
+
+The [live lobby](https://groupchat-software-factory.onrender.com/) runs on a
+single Render Free web service. FastAPI serves the built React frontend,
+Socket.IO, and the Jira webhook on the same HTTPS origin. Modal runs the agent
+and test sandboxes, not the web server.
+
+To reproduce the deployment, connect this repo to a Render **Web Service** with
+the **Python 3** runtime, select `main`, and leave **Root Directory** blank so
+the build can reach both `backend/` and `frontend/`.
+
+| Render setting | Value |
+|---|---|
+| Build Command | `pip install -r backend/requirements.txt && npm --prefix frontend ci && npm --prefix frontend run build` |
+| Start Command | `uvicorn backend.main:app --host 0.0.0.0 --port $PORT --workers 1` |
+| Health Check Path | `/api/health` |
+| Auto-Deploy | **On Commit** to redeploy when `main` changes |
+
+Set `PYTHON_VERSION` to `3.12.11` and add `JIRA_WEBHOOK_SECRET`, `GITHUB_TOKEN`,
+`MODAL_TOKEN_ID`, and `MODAL_TOKEN_SECRET` in Render's environment settings.
+Use the ID and secret from the same Modal token. Keep `OPENAI_API_KEY` in the
+`openai-secret` Modal Secret, not in Render.
+
+Point Jira Automation at
+`https://groupchat-software-factory.onrender.com/webhooks/jira` using the
+[web request setup below](#jira-automation-send-web-request-setup). To check
+delivery, look for `POST /webhooks/jira` in Render's logs with the time range
+set to include the Jira run.
+
+**Free-tier limits:** The service sleeps after 15 minutes without inbound
+traffic, so the first request can be slow. The filesystem is ephemeral:
+`data/jobs.db` is lost on spin-down, restart, or redeploy, along with chat
+history and duplicate protection. A paid web service with a persistent disk
+and `JOBS_DB_PATH` pointing to it preserves those records, but a restart can
+still interrupt in-flight jobs.
+
 ## Run locally
 
 Start the backend from the repository root:
