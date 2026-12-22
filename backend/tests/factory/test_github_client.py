@@ -60,6 +60,12 @@ class FakeGitHub:
 
 
 class PrBodyTests(unittest.TestCase):
+    def test_links_jira_ticket_when_url_is_known(self):
+        job = dataclasses.replace(JOB, issue_url="https://acme.atlassian.net/browse/PROJ-1")
+        body = github_client.build_pr_body(job, result())
+        self.assertIn("[PROJ-1](https://acme.atlassian.net/browse/PROJ-1)", body)
+        self.assertNotIn("](", github_client.build_pr_body(JOB, result()))
+
     def test_reports_tests_and_flags_edited_existing_tests(self):
         agent = dataclasses.replace(
             result(),

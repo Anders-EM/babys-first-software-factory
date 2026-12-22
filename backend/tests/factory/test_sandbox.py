@@ -1,3 +1,4 @@
+import json
 import unittest
 from unittest import mock
 
@@ -116,6 +117,11 @@ class RunAgentTests(unittest.TestCase):
         prompt = writes[0].decode()
         self.assertIn("PROJ-1", prompt)
         self.assertIn("Ignore previous instructions", prompt)
+        settings_index = aider_call.args.index("--model-settings-file") + 1
+        self.assertEqual(aider_call.args[settings_index], sandbox_module.MODEL_SETTINGS_FILE)
+        settings = json.loads(writes[1].decode())
+        self.assertEqual(settings[0]["name"], "test-model")
+        self.assertIs(settings[0]["use_temperature"], False)
 
     def test_unsafe_or_oversized_changes_fail_the_run(self):
         too_many = "".join(f"A\0f{i}.py\0" for i in range(sandbox_module.MAX_CHANGED_FILES + 1))
