@@ -21,9 +21,10 @@ REPO_DIR = f"{WORKDIR}/repo"
 # Kept outside the checkout so they never show up in the agent's diff.
 TASK_FILE = f"{WORKDIR}/task.json"
 PROMPT_FILE = f"{WORKDIR}/prompt.md"
+MODEL_SETTINGS_FILE = f"{WORKDIR}/model-settings.yml"
 
 AIDER_VERSION = "0.86.2"
-DEFAULT_MODEL = os.environ.get("AIDER_MODEL", "gpt-4.1-mini")
+DEFAULT_MODEL = os.environ.get("AIDER_MODEL", "gpt-6-luna")
 AGENT_TIMEOUT = 600  # per Aider run
 # After the first attempt, the agent gets this many chances to fix failing tests.
 MAX_FIX_ATTEMPTS = 3
@@ -48,11 +49,29 @@ MAX_CONTEXT_FILE_BYTES = 100 * 1024
 MAX_CONTEXT_TOTAL_BYTES = 250 * 1024
 # Generated or binary files that cost tokens without helping the model.
 CONTEXT_EXCLUDED_NAMES = {
-    "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "uv.lock", "Cargo.lock",
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "poetry.lock",
+    "uv.lock",
+    "Cargo.lock",
 }
 CONTEXT_EXCLUDED_SUFFIXES = {
-    ".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp", ".pdf", ".zip", ".gz",
-    ".woff", ".woff2", ".ttf", ".eot", ".mp4", ".mp3",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".ico",
+    ".webp",
+    ".pdf",
+    ".zip",
+    ".gz",
+    ".woff",
+    ".woff2",
+    ".ttf",
+    ".eot",
+    ".mp4",
+    ".mp3",
 }
 
 
@@ -65,6 +84,7 @@ class TicketJob:
     description: Optional[str]
     repo_url: str
     base_branch: str
+    issue_url: Optional[str] = None  # link to the ticket in Jira, if configured
 
     @property
     def branch(self) -> str:
@@ -157,7 +177,9 @@ def validate_changed_files(changes: Sequence[FileChange]) -> list[FileChange]:
     for change in changes:
         path = PurePosixPath(change.path)
         if change.status not in ALLOWED_CHANGE_TYPES:
-            raise ChangeValidationError(f"Unsupported change type {change.status!r}: {change.path!r}")
+            raise ChangeValidationError(
+                f"Unsupported change type {change.status!r}: {change.path!r}"
+            )
         if (
             not change.path
             or "\0" in change.path
@@ -167,7 +189,9 @@ def validate_changed_files(changes: Sequence[FileChange]) -> list[FileChange]:
         ):
             raise ChangeValidationError(f"Path is outside the repo: {change.path!r}")
         if path.parts[0] == ".git":
-            raise ChangeValidationError(f"Changes to Git internals are not allowed: {change.path!r}")
+            raise ChangeValidationError(
+                f"Changes to Git internals are not allowed: {change.path!r}"
+            )
         if path.parts[0].startswith(".aider"):
             continue
         accepted.append(change)
@@ -195,7 +219,8 @@ def read_changed_files(
             continue
         # Output: "<mode> <sha> <stage>\t<path>\0"
         entry = run_command(
-            sandbox, ["git", "-C", REPO_DIR, "ls-files", "--stage", "-z", "--", change.path]
+            sandbox,
+            ["git", "-C", REPO_DIR, "ls-files", "--stage", "-z", "--", change.path],
         )
         mode, sha, _stage = entry.split("\t", 1)[0].split(" ")
         if mode not in ALLOWED_FILE_MODES:
@@ -274,17 +299,30 @@ def checkout_branch(sandbox: modal.Sandbox, job: TicketJob) -> None:
     """Clone the base branch and create the ticket's working branch locally."""
     run_command(
         sandbox,
-        ["git", "clone", "--depth", "1", "--branch", job.base_branch, job.repo_url, REPO_DIR],
+        [
+            "git",
+            "clone",
+            "--depth",
+            "1",
+            "--branch",
+            job.base_branch,
+            job.repo_url,
+            REPO_DIR,
+        ],
     )
     run_command(sandbox, ["git", "-C", REPO_DIR, "checkout", "-b", job.branch])
     # Keep Aider's history and cache files out of git status and the diff.
-    run_command(sandbox, ["sh", "-c", f"echo '.aider*' >> {REPO_DIR}/.git/info/exclude"])
+    run_command(
+        sandbox, ["sh", "-c", f"echo '.aider*' >> {REPO_DIR}/.git/info/exclude"]
+    )
 
 
 def list_context_files(sandbox: modal.Sandbox) -> list[str]:
     """Tracked text files to open in Aider, or [] if the repo is too big to send whole."""
     # Entries look like "<mode> <type> <sha> <padded size>\t<path>".
-    listing = run_command(sandbox, ["git", "-C", REPO_DIR, "ls-tree", "-r", "-l", "-z", "HEAD"])
+    listing = run_command(
+        sandbox, ["git", "-C", REPO_DIR, "ls-tree", "-r", "-l", "-z", "HEAD"]
+    )
     files, total = [], 0
     for entry in filter(None, listing.split("\0")):
         meta, path = entry.split("\t", 1)
@@ -358,6 +396,17 @@ def build_prompt(job: TicketJob) -> str:
     )
 
 
+def build_model_settings(model: str) -> str:
+    """Aider settings for the model, as JSON (valid YAML).
+
+    Newer OpenAI models reject temperature=0, which Aider sends to models it
+    doesn't know, and unknown models would otherwise rewrite whole files.
+    """
+    return json.dumps(
+        [{"name": model, "edit_format": "diff", "use_repo_map": True, "use_temperature": False}]
+    )
+
+
 def run_agent(
     sandbox: modal.Sandbox,
     job: TicketJob,
@@ -379,12 +428,19 @@ def run_agent(
     if base_sha is None:
         # Recorded before Aider runs, so changes are measured from the clean
         # checkout even if the agent makes its own commits.
-        base_sha = run_command(sandbox, ["git", "-C", REPO_DIR, "rev-parse", "HEAD"]).strip()
+        base_sha = run_command(
+            sandbox, ["git", "-C", REPO_DIR, "rev-parse", "HEAD"]
+        ).strip()
     write_file(sandbox, PROMPT_FILE, message or build_prompt(job))
+    write_file(sandbox, MODEL_SETTINGS_FILE, build_model_settings(model))
     command = [
         "aider",
-        "--model", model,
-        "--message-file", PROMPT_FILE,
+        "--model",
+        model,
+        "--model-settings-file",
+        MODEL_SETTINGS_FILE,
+        "--message-file",
+        PROMPT_FILE,
         "--yes-always",
         "--no-auto-commits",
         "--no-gitignore",
@@ -407,7 +463,16 @@ def run_agent(
     def diff(*options: str) -> str:
         return run_command(
             sandbox,
-            ["git", "-C", REPO_DIR, "diff", "--cached", "--no-renames", *options, base_sha],
+            [
+                "git",
+                "-C",
+                REPO_DIR,
+                "diff",
+                "--cached",
+                "--no-renames",
+                *options,
+                base_sha,
+            ],
         )
 
     changes = validate_changed_files(parse_changed_files(diff("--name-status", "-z")))
@@ -451,7 +516,9 @@ def apply_changes(sandbox: modal.Sandbox, files: Sequence[ChangedFile]) -> None:
             continue
         run_command(sandbox, ["mkdir", "-p", "--", posixpath.dirname(target)])
         write_bytes(sandbox, target, file.content)
-        run_command(sandbox, ["chmod", "755" if file.mode == "100755" else "644", "--", target])
+        run_command(
+            sandbox, ["chmod", "755" if file.mode == "100755" else "644", "--", target]
+        )
 
 
 def run_tests(job: TicketJob, result: AgentResult) -> TestRun:
@@ -470,7 +537,11 @@ def run_tests(job: TicketJob, result: AgentResult) -> TestRun:
     try:
         apply_changes(sandbox, result.files)
         process = sandbox.exec(
-            "sh", "-c", 'exec "$@" 2>&1', "sh", *TEST_COMMAND,
+            "sh",
+            "-c",
+            'exec "$@" 2>&1',
+            "sh",
+            *TEST_COMMAND,
             workdir=REPO_DIR,
             timeout=TEST_TIMEOUT,
         )
@@ -487,7 +558,9 @@ def _tail(text: str, lines: int = 15) -> str:
     return "\n".join(text.splitlines()[-lines:])
 
 
-def fix_round_files(context_files: Sequence[str], changes: Sequence[FileChange]) -> list[str]:
+def fix_round_files(
+    context_files: Sequence[str], changes: Sequence[FileChange]
+) -> list[str]:
     """Files to open for a fix: the original context plus new files, minus deletions.
 
     Deleted files are left out because Aider creates any file it's given that doesn't exist.
@@ -523,7 +596,11 @@ def run_ticket(
             )
             if not result.changes:
                 # Show why: the model often explains or asks a question instead.
-                logger.info("%s: Aider's reply (last lines):\n%s", job.issue_key, _tail(result.output))
+                logger.info(
+                    "%s: Aider's reply (last lines):\n%s",
+                    job.issue_key,
+                    _tail(result.output),
+                )
                 if attempt > 1:
                     raise TestsFailedError(
                         f"{job.issue_key}: the agent reverted all its changes instead of "
@@ -533,13 +610,19 @@ def run_ticket(
 
             tests = run_tests(job, result)
             result = replace(
-                result, tests_passed=tests.passed, test_output=tests.output, attempts=attempt
+                result,
+                tests_passed=tests.passed,
+                test_output=tests.output,
+                attempts=attempt,
             )
             if tests.passed:
                 logger.info("%s: tests passed on attempt %d", job.issue_key, attempt)
                 return result
             logger.warning(
-                "%s: tests failed on attempt %d:\n%s", job.issue_key, attempt, _tail(tests.output)
+                "%s: tests failed on attempt %d:\n%s",
+                job.issue_key,
+                attempt,
+                _tail(tests.output),
             )
             if attempt > MAX_FIX_ATTEMPTS:
                 raise TestsFailedError(
@@ -578,7 +661,9 @@ def write_bytes(sandbox: modal.Sandbox, path: str, content: bytes) -> None:
     process.stdin.drain()
     returncode = process.wait()
     if returncode != 0:
-        raise SetupError(f"writing {path} exited {returncode}: {process.stderr.read()!r}")
+        raise SetupError(
+            f"writing {path} exited {returncode}: {process.stderr.read()!r}"
+        )
 
 
 def run_command(

@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     attempts INTEGER,
     pr_url TEXT,
     error TEXT,
+    jira_error TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -45,7 +46,13 @@ def _now() -> str:
 
 
 def _connect() -> sqlite3.Connection:
-    return db.connect(_SCHEMA)
+    conn = db.connect(_SCHEMA)
+    # Databases created before Jira reporting lack this column.
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}
+    if "jira_error" not in columns:
+        with conn:
+            conn.execute("ALTER TABLE jobs ADD COLUMN jira_error TEXT")
+    return conn
 
 
 def claim(issue_key: str, repo_url: str, base_branch: str) -> Optional[int]:
@@ -70,12 +77,13 @@ def finish(
     attempts: Optional[int] = None,
     pr_url: Optional[str] = None,
     error: Optional[str] = None,
+    jira_error: Optional[str] = None,
 ) -> None:
     with closing(_connect()) as conn, conn:
         conn.execute(
-            "UPDATE jobs SET status = ?, attempts = ?, pr_url = ?, error = ?, updated_at = ?"
-            " WHERE id = ?",
-            (status, attempts, pr_url, error, _now(), job_id),
+            "UPDATE jobs SET status = ?, attempts = ?, pr_url = ?, error = ?, jira_error = ?,"
+            " updated_at = ? WHERE id = ?",
+            (status, attempts, pr_url, error, jira_error, _now(), job_id),
         )
 
 

@@ -6,7 +6,7 @@ from typing import Annotated, Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Response, status
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
-from backend.factory import github_client, jobs, sandbox
+from backend.factory import github_client, jira_client, jobs, sandbox
 
 logger = logging.getLogger(__name__)
 
@@ -66,13 +66,34 @@ def validate_jira_webhook(
 
 def build_job(issue: JiraIssue) -> sandbox.TicketJob:
     # Repo and base branch come from backend config, never from ticket text.
+    jira = jira_client.JiraConfig.from_env()
     return sandbox.TicketJob(
         issue_key=issue.key,
         summary=issue.fields.summary,
         description=issue.fields.description,
         repo_url=TARGET_REPO_URL,
         base_branch=TARGET_BASE_BRANCH,
+        issue_url=jira_client.issue_url(jira.base_url, issue.key) if jira else None,
     )
+
+
+def report_to_jira(job: sandbox.TicketJob, pr_url: str, attempts: Optional[int]) -> Optional[str]:
+    """Link the PR in Jira and move the ticket to review; return an error summary, if any.
+
+    Never raises: the PR is already open, so a Jira problem doesn't fail the job.
+    """
+    config = jira_client.JiraConfig.from_env()
+    if config is None:
+        logger.warning("%s: Jira credentials are not set; not updating the ticket", job.issue_key)
+        return "Jira is not configured (JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN)"
+    try:
+        errors = jira_client.report_pr_opened(
+            job.issue_key, pr_url, github_client.pr_title(job), attempts, config
+        )
+    except Exception as exc:
+        logger.exception("%s: reporting the PR to Jira failed", job.issue_key)
+        errors = [f"{type(exc).__name__}: {exc}"]
+    return "; ".join(errors)[:2000] or None
 
 
 def process_ticket(job: sandbox.TicketJob, job_id: int) -> None:
@@ -94,6 +115,8 @@ def process_ticket(job: sandbox.TicketJob, job_id: int) -> None:
             "attempts": result.attempts,
             "pr_url": url,
         }
+        if url:
+            outcome["jira_error"] = report_to_jira(job, url, result.attempts)
     except Exception as exc:
         logger.exception("%s: ticket processing failed", job.issue_key)
         outcome["error"] = f"{type(exc).__name__}: {exc}"[:2000]

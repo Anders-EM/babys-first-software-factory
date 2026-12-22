@@ -1,4 +1,5 @@
 import os
+import sqlite3
 import tempfile
 import unittest
 from unittest import mock
@@ -6,7 +7,7 @@ from unittest import mock
 from fastapi.testclient import TestClient
 
 from backend import db
-from backend.factory import github_client, jobs, routes, sandbox
+from backend.factory import github_client, jira_client, jobs, routes, sandbox
 from backend.main import app
 
 SECRET = "test-secret"
@@ -29,6 +30,9 @@ class JiraWebhookTests(unittest.TestCase):
             {
                 "JIRA_WEBHOOK_SECRET": SECRET,
                 "GITHUB_TOKEN": "gh-token",
+                "JIRA_BASE_URL": "https://acme.atlassian.net",
+                "JIRA_EMAIL": "bot@acme.test",
+                "JIRA_API_TOKEN": "jira-token",
                 db.DB_PATH_ENV_VAR: os.path.join(tmp.name, "jobs.db"),
             },
         )
@@ -42,6 +46,9 @@ class JiraWebhookTests(unittest.TestCase):
         self.open_ticket_pr = pr_patcher.start()
         self.open_ticket_pr.return_value = PR_URL
         self.addCleanup(pr_patcher.stop)
+        jira_patcher = mock.patch.object(jira_client, "report_pr_opened", return_value=[])
+        self.report_pr_opened = jira_patcher.start()
+        self.addCleanup(jira_patcher.stop)
         self.client = TestClient(app)
 
     def post(self, json=PAYLOAD, headers=None):
@@ -57,9 +64,37 @@ class JiraWebhookTests(unittest.TestCase):
             description="Details",
             repo_url=routes.TARGET_REPO_URL,
             base_branch=routes.TARGET_BASE_BRANCH,
+            issue_url="https://acme.atlassian.net/browse/PROJ-123",
         )
         self.run_ticket.assert_called_once_with(job)
         self.open_ticket_pr.assert_called_once_with(job, self.run_ticket.return_value, "gh-token")
+        args = self.report_pr_opened.call_args.args
+        self.assertEqual(args[:4], ("PROJ-123", PR_URL, "PROJ-123: Add login", 2))
+        self.assertEqual(args[4].review_status, "In Review")
+
+    def test_jira_failure_keeps_job_succeeded_and_records_error(self) -> None:
+        self.report_pr_opened.return_value = ["transition: no transition to 'In Review'"]
+        self.post(headers={"X-Webhook-Secret": SECRET})
+        job = jobs.latest("PROJ-123")
+        self.assertEqual((job["status"], job["pr_url"]), (jobs.SUCCEEDED, PR_URL))
+        self.assertIn("In Review", job["jira_error"])
+
+    def test_jira_exception_keeps_job_succeeded(self) -> None:
+        self.report_pr_opened.side_effect = RuntimeError("network down")
+        with self.assertLogs("backend.factory.routes", "ERROR"):
+            self.post(headers={"X-Webhook-Secret": SECRET})
+        job = jobs.latest("PROJ-123")
+        self.assertEqual(job["status"], jobs.SUCCEEDED)
+        self.assertIn("network down", job["jira_error"])
+
+    def test_unconfigured_jira_is_skipped_and_recorded(self) -> None:
+        del os.environ["JIRA_API_TOKEN"]
+        with self.assertLogs("backend.factory.routes", "WARNING"):
+            self.post(headers={"X-Webhook-Secret": SECRET})
+        self.report_pr_opened.assert_not_called()
+        job = jobs.latest("PROJ-123")
+        self.assertEqual(job["status"], jobs.SUCCEEDED)
+        self.assertIn("not configured", job["jira_error"])
 
     def test_missing_github_token_skips_agent_run(self) -> None:
         del os.environ["GITHUB_TOKEN"]
@@ -117,6 +152,19 @@ class JiraWebhookTests(unittest.TestCase):
             (job["status"], job["attempts"], job["pr_url"]), (jobs.SUCCEEDED, 2, PR_URL)
         )
 
+    def test_database_from_before_jira_reporting_gets_jira_error_column(self) -> None:
+        with sqlite3.connect(os.environ[db.DB_PATH_ENV_VAR]) as conn:
+            conn.execute(
+                "CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, issue_key TEXT NOT NULL,"
+                " repo_url TEXT NOT NULL, base_branch TEXT NOT NULL, status TEXT NOT NULL,"
+                " attempts INTEGER, pr_url TEXT, error TEXT, created_at TEXT NOT NULL,"
+                " updated_at TEXT NOT NULL)"
+            )
+        self.post(headers={"X-Webhook-Secret": SECRET})
+        job = jobs.latest("PROJ-123")
+        self.assertEqual(job["status"], jobs.SUCCEEDED)
+        self.assertIn("jira_error", job)
+
     def test_job_status_requires_secret(self) -> None:
         self.assertEqual(self.client.get("/jobs/PROJ-123").status_code, 401)
 
@@ -146,6 +194,7 @@ class JiraWebhookTests(unittest.TestCase):
         self.open_ticket_pr.return_value = None
         self.assertEqual(self.post(headers={"X-Webhook-Secret": SECRET}).status_code, 202)
         self.assertEqual(jobs.latest("PROJ-123")["status"], jobs.NO_CHANGES)
+        self.report_pr_opened.assert_not_called()
         self.assertEqual(self.post(headers={"X-Webhook-Secret": SECRET}).status_code, 202)
         self.assertEqual(self.run_ticket.call_count, 3)
 

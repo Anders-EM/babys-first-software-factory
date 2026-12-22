@@ -143,6 +143,10 @@ def _one_line(text: str, limit: int) -> str:
     return line if len(line) <= limit else line[: limit - 3] + "..."
 
 
+def pr_title(job: TicketJob) -> str:
+    return _one_line(f"{job.issue_key}: {job.summary}", 120)
+
+
 def build_pr_body(job: TicketJob, result: AgentResult) -> str:
     description = job.description or "(no description)"
     quoted = "\n".join(f"> {line}" for line in description.splitlines()) or "> "
@@ -161,8 +165,9 @@ def build_pr_body(job: TicketJob, result: AgentResult) -> str:
             "weaken them to make them pass:\n"
             f"{listed}\n\n"
         )
+    ticket = f"[{job.issue_key}]({job.issue_url})" if job.issue_url else job.issue_key
     return (
-        f"Automated change for Jira ticket **{job.issue_key}**: "
+        f"Automated change for Jira ticket **{ticket}**: "
         f"{_one_line(job.summary, 200)}\n\n"
         f"### Ticket description\n\n{quoted}\n\n"
         f"### Changes\n\n```\n{result.diff_stat.strip()}\n```\n\n"
@@ -186,7 +191,7 @@ def open_ticket_pr(
         return None
 
     owner, repo = parse_repo(job.repo_url)
-    title = _one_line(f"{job.issue_key}: {job.summary}", 120)
+    title = pr_title(job)
     with make_client(token, transport) as client:
         sha = create_commit(client, owner, repo, result.base_sha, result.files, title)
         create_branch(client, owner, repo, job.branch, sha)
