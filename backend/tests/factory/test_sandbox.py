@@ -282,13 +282,30 @@ class TestFixLoopTests(unittest.TestCase):
 
         terminate.assert_called_once_with(create.return_value)
 
-    def test_no_changes_skips_tests(self, create, terminate, _context):
-        with mock.patch.object(sandbox_module, "run_agent", return_value=agent_result(changes=())), \
-                mock.patch.object(sandbox_module, "run_tests") as run_tests:
+    def test_no_changes_after_asking_again_skips_tests(self, create, terminate, _context):
+        with mock.patch.object(
+            sandbox_module, "run_agent", return_value=agent_result(changes=())
+        ) as run_agent, mock.patch.object(sandbox_module, "run_tests") as run_tests:
             result = sandbox_module.run_ticket(JOB)
 
         self.assertIsNone(result.tests_passed)
+        self.assertEqual(run_agent.call_count, 2)
         run_tests.assert_not_called()
+
+    def test_reply_without_edits_is_asked_once_more_for_edits(self, create, terminate, _context):
+        with mock.patch.object(
+            sandbox_module, "run_agent", side_effect=[agent_result(changes=()), agent_result()]
+        ) as run_agent, mock.patch.object(
+            sandbox_module, "run_tests", return_value=sandbox_module.TestRun(True, "OK")
+        ):
+            result = sandbox_module.run_ticket(JOB)
+
+        self.assertTrue(result.tests_passed)
+        self.assertEqual(result.attempts, 1)
+        retry = run_agent.call_args_list[1]
+        self.assertEqual(retry.kwargs["message"], sandbox_module.NO_EDITS_PROMPT)
+        self.assertEqual(retry.kwargs["base_sha"], BASE)
+        self.assertEqual(retry.kwargs["files"], ["README.md", "backend/routes.py"])
 
 
 def ls_tree(*entries):

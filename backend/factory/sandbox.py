@@ -377,10 +377,18 @@ def build_fix_prompt(test_output: str) -> str:
     )
 
 
+NO_EDITS_PROMPT = (
+    "You described the change but didn't send any edits, so nothing was changed.\n"
+    "Send the file edits for the ticket now, in the edit format. Don't restate the plan.\n"
+)
+
+
 def build_prompt(job: TicketJob) -> str:
     return (
         f"Implement Jira ticket {job.issue_key} in this repository.\n"
         "Make the file edits now, including creating any new files the ticket needs.\n"
+        "Reply with the edits themselves. A plan or summary of what you will do\n"
+        "changes nothing, because nobody will reply to let you continue.\n"
         "This runs unattended: nobody can answer questions or confirm anything, so never\n"
         "ask for confirmation or clarification. If something is ambiguous, make a\n"
         "reasonable choice and proceed.\n"
@@ -586,6 +594,21 @@ def run_ticket(
     try:
         context_files = list_context_files(sandbox)
         result = run_agent(sandbox, job, model, files=context_files)
+        if not result.changes:
+            # The model sometimes replies with a plan instead of edits; ask once more.
+            logger.info(
+                "%s: no edits on the first try; asking again. Aider's reply (last lines):\n%s",
+                job.issue_key,
+                _tail(result.output),
+            )
+            result = run_agent(
+                sandbox,
+                job,
+                model,
+                message=NO_EDITS_PROMPT,
+                base_sha=result.base_sha,
+                files=context_files,
+            )
         for attempt in range(1, MAX_FIX_ATTEMPTS + 2):
             logger.info(
                 "%s attempt %d on %s:\n%s",
