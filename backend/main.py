@@ -80,6 +80,11 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+@fastapi_app.get("/api/version")
+def version() -> dict[str, str]:
+    return {"version": "0.1.0"}
+
+
 @fastapi_app.get("/")
 def home() -> Response:
     index = FRONTEND_DIST / "index.html"
